@@ -645,6 +645,47 @@ def test_playlist_compilation_cut_matches_its_collection_credit():
     assert result.unmatched == []
 
 
+def test_public_spotify_track_carries_its_album_name():
+    """A single track's payload names its album but nulls its artists.
+
+    The name is what the album-route fallback searches with, so a track URL
+    reaches the same route a playlist entry does. The album artist stays
+    empty — nothing in the API exposes it for a single track.
+    """
+    from qobuz_downloader.match._public import PublicSpotify
+
+    class FakePublic:
+        @staticmethod
+        def song_info(track_id):
+            return {
+                "data": {
+                    "trackUnion": {
+                        "id": track_id,
+                        "name": "Under Your Scars",
+                        "firstArtist": {
+                            "items": [{"profile": {"name": "Creed"}}]
+                        },
+                        "otherArtists": {"items": []},
+                        "duration": {"totalMilliseconds": 221000},
+                        "albumOfTrack": {
+                            "id": "album123",
+                            "uri": "spotify:album:album123",
+                            "name": "When Legends Rise",
+                            "artists": None,
+                        },
+                    }
+                }
+            }
+
+    adapter = PublicSpotify.__new__(PublicSpotify)
+    adapter._public = FakePublic
+
+    payload = adapter.track("s1")
+
+    assert payload["name"] == "Under Your Scars"
+    assert payload["album"] == {"name": "When Legends Rise", "artists": []}
+
+
 def test_track_found_via_album_when_search_misses():
     """Track search can surface only covers; the album holds the original.
 

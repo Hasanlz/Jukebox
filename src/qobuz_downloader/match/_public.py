@@ -29,8 +29,24 @@ class PublicSpotify(SpotifyMetadata):
             "id": union.get("id", spotify_id),
             "name": union.get("name", ""),
             "artists": [{"name": name} for name in _artist_names(artists)],
-            "album": {},
+            "album": self._album_of(union.get("albumOfTrack") or {}),
             "duration_ms": (union.get("duration") or {}).get("totalMilliseconds"),
+        }
+
+    def _album_of(self, album: dict[str, Any]) -> dict[str, Any]:
+        """Album name and its own artist, for one track's album.
+
+        `song_info` carries the album name but nulls its artists, and
+        `album_info` does not expose them either, so `artists` comes back
+        empty: a compilation cut matched from a single track URL cannot use
+        the collection route. The name alone is still worth having — it is
+        what the album-route fallback searches with.
+        """
+        return {
+            "name": album.get("name", ""),
+            "artists": [
+                {"name": name} for name in _artist_names(album.get("artists") or {})
+            ],
         }
 
     def album(self, spotify_id: str) -> dict[str, Any]:
