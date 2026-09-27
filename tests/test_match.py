@@ -352,6 +352,299 @@ def test_soundtrack_attribution_is_stripped_from_title():
     assert result.tracks[0].id == "q1"
 
 
+class StubSpotify:
+    """SpotifyMetadata stub for payloads the embed page cannot carry.
+
+    The embed endpoint exposes neither album name nor album artist, so the
+    compilation cases below need a metadata source that does.
+    """
+
+    def __init__(self, track):
+        self._track = track
+
+    def track(self, spotify_id):
+        return self._track
+
+    def album(self, spotify_id):
+        return self._track.get("album", {})
+
+    def playlist_name(self, spotify_id):
+        return ""
+
+    def playlist_tracks(self, spotify_id):
+        return [self._track]
+
+
+def test_compilation_cut_matches_its_various_artists_credit():
+    """A compilation cut is credited to the collection, not the performer.
+
+    Spotify's 'Skylar Grey - Twisted' sits on the compilation SHADYXV, whose
+    album artist is 'Various Artists'; Qobuz files the same recording under
+    that same credit. Requiring the two artist names to agree made the track
+    unmatchable even though search returns it, with the exact title, on the
+    exact album, at the exact running time.
+    """
+    qobuz_track = Track(
+        id="q1",
+        title="Twisted",
+        artist="Various Artists",
+        album="SHADYXV",
+        duration_seconds=299,
+    )
+    qobuz = FakeQobuz(tracks_by_query={"Skylar Grey Twisted": [qobuz_track]})
+    matcher = LiveSpotify(
+        qobuz,
+        api=StubSpotify(
+            {
+                "id": "s1",
+                "name": "Twisted",
+                "artists": [{"name": "Skylar Grey"}],
+                "album": {
+                    "name": "SHADYXV",
+                    "artists": [{"name": "Various Artists"}],
+                },
+                "duration_ms": 299000,
+            }
+        ),
+    )
+
+    result = matcher.match("https://open.spotify.com/track/s1")
+
+    assert isinstance(result, Matched)
+    assert result.tracks[0].id == "q1"
+
+
+def test_soundtrack_cut_matches_when_album_drops_the_soundtrack_wording():
+    """Spotify suffixes a soundtrack album, Qobuz usually does not.
+
+    'La La Land (Original Motion Picture Soundtrack)' and 'La La Land' are the
+    same release, so the wording must not decide whether the album counts as
+    the same one.
+    """
+    qobuz_track = Track(
+        id="q2",
+        title="Start A Fire",
+        artist="Justin Hurwitz",
+        album="La La Land",
+        duration_seconds=191,
+    )
+    qobuz = FakeQobuz(tracks_by_query={"John Legend Start A Fire": [qobuz_track]})
+    matcher = LiveSpotify(
+        qobuz,
+        api=StubSpotify(
+            {
+                "id": "s2",
+                "name": "Start A Fire",
+                "artists": [{"name": "John Legend"}],
+                "album": {
+                    "name": "La La Land (Original Motion Picture Soundtrack)",
+                    "artists": [{"name": "Justin Hurwitz"}],
+                },
+                "duration_ms": 192000,
+            }
+        ),
+    )
+
+    result = matcher.match("https://open.spotify.com/track/s2")
+
+    assert isinstance(result, Matched)
+    assert result.tracks[0].id == "q2"
+
+
+def test_tribute_cover_is_not_a_compilation_match():
+    """The album-name route must not admit a different performer's cover.
+
+    'Living in the Shadows' by Matthew Perryman Jones has its own album
+    artist, so it is not a compilation cut — and Qobuz's 'Fading Into
+    Silence' track shares the title, the album name and the running time
+    while being somebody else's recording.
+    """
+    cover = Track(
+        id="q3",
+        title="Living in the Shadows",
+        artist="Fading Into Silence",
+        album="Living in the Shadows",
+        duration_seconds=213,
+    )
+    qobuz = FakeQobuz(
+        tracks_by_query={"Matthew Perryman Jones Living in the Shadows": [cover]}
+    )
+    matcher = LiveSpotify(
+        qobuz,
+        api=StubSpotify(
+            {
+                "id": "s3",
+                "name": "Living in the Shadows",
+                "artists": [{"name": "Matthew Perryman Jones"}],
+                "album": {
+                    "name": "Living in the Shadows",
+                    "artists": [{"name": "Matthew Perryman Jones"}],
+                },
+                "duration_ms": 212000,
+            }
+        ),
+    )
+
+    result = matcher.match("https://open.spotify.com/track/s3")
+
+    assert isinstance(result, Unmatched)
+
+
+def test_compilation_match_needs_the_running_time_to_agree():
+    """Same collection, same title, different recording: still a miss.
+
+    A compilation can hold two cuts of one song, so the album and title
+    agreeing is not enough — the length has to agree too.
+    """
+    different_recording = Track(
+        id="q4",
+        title="Twisted",
+        artist="Various Artists",
+        album="SHADYXV",
+        duration_seconds=180,
+    )
+    qobuz = FakeQobuz(
+        tracks_by_query={"Skylar Grey Twisted": [different_recording]}
+    )
+    matcher = LiveSpotify(
+        qobuz,
+        api=StubSpotify(
+            {
+                "id": "s4",
+                "name": "Twisted",
+                "artists": [{"name": "Skylar Grey"}],
+                "album": {
+                    "name": "SHADYXV",
+                    "artists": [{"name": "Various Artists"}],
+                },
+                "duration_ms": 299000,
+            }
+        ),
+    )
+
+    result = matcher.match("https://open.spotify.com/track/s4")
+
+    assert isinstance(result, Unmatched)
+
+
+def test_compilation_cut_still_prefers_a_same_artist_candidate():
+    """A performer-credit match outranks a collection-credit match."""
+    on_compilation = Track(
+        id="q5",
+        title="Twisted",
+        artist="Various Artists",
+        album="SHADYXV",
+        duration_seconds=299,
+    )
+    on_own_release = Track(
+        id="q6",
+        title="Twisted",
+        artist="Skylar Grey",
+        album="Angel with the Lethal Injection",
+        duration_seconds=299,
+    )
+    qobuz = FakeQobuz(
+        tracks_by_query={"Skylar Grey Twisted": [on_compilation, on_own_release]}
+    )
+    matcher = LiveSpotify(
+        qobuz,
+        api=StubSpotify(
+            {
+                "id": "s5",
+                "name": "Twisted",
+                "artists": [{"name": "Skylar Grey"}],
+                "album": {
+                    "name": "SHADYXV",
+                    "artists": [{"name": "Various Artists"}],
+                },
+                "duration_ms": 299000,
+            }
+        ),
+    )
+
+    result = matcher.match("https://open.spotify.com/track/s5")
+
+    assert isinstance(result, Matched)
+    assert result.tracks[0].id == "q6"
+
+
+def test_playlist_compilation_cut_matches_its_collection_credit():
+    """The whole playlist chain, on a payload shaped like the real one.
+
+    Values are the ones Qobuz and Spotify returned for this playlist: the
+    compilation cut is credited to the collection on Qobuz, and the same
+    Spotify playlist payload carries the album artist that reveals it.
+    """
+    from qobuz_downloader.match._public import PublicSpotify
+
+    def item(name, track_artist, album, album_artists, ms):
+        def profile(n):
+            return {"profile": {"name": n}}
+
+        return {
+            "itemV2": {
+                "data": {
+                    "__typename": "Track",
+                    "uri": f"spotify:track:{name[:4].lower()}{'0' * 17}",
+                    "name": name,
+                    "trackDuration": {"totalMilliseconds": ms},
+                    "artists": {"items": [profile(track_artist)]},
+                    "albumOfTrack": {
+                        "name": album,
+                        "artists": {"items": [profile(a) for a in album_artists]},
+                    },
+                }
+            }
+        }
+
+    class FakePublic:
+        @staticmethod
+        def playlist_info(playlist_id):
+            yield {
+                "items": [
+                    item("Twisted", "Skylar Grey", "SHADYXV", ["Various Artists"], 299000),
+                    item(
+                        "Start A Fire",
+                        "John Legend",
+                        "La La Land (Original Motion Picture Soundtrack)",
+                        ["Justin Hurwitz"],
+                        192000,
+                    ),
+                ]
+            }
+
+    collection_credit = Track(
+        id="q1",
+        title="Twisted",
+        artist="Various Artists",
+        album="SHADYXV",
+        duration_seconds=299,
+    )
+    soundtrack_credit = Track(
+        id="q2",
+        title="Start A Fire",
+        artist="Justin Hurwitz",
+        album="La La Land",
+        duration_seconds=191,
+    )
+    qobuz = FakeQobuz(
+        tracks_by_query={
+            "Skylar Grey Twisted": [collection_credit],
+            "John Legend Start A Fire": [soundtrack_credit],
+        }
+    )
+    adapter = PublicSpotify.__new__(PublicSpotify)
+    adapter._public = FakePublic
+    adapter.playlist_name = lambda playlist_id: "Optimistic Delusion"
+    matcher = LiveSpotify(qobuz, api=adapter)
+
+    result = matcher.match("https://open.spotify.com/playlist/p1")
+
+    assert isinstance(result, Matched)
+    assert [t.id for t in result.tracks] == ["q1", "q2"]
+    assert result.unmatched == []
+
+
 def test_track_found_via_album_when_search_misses():
     """Track search can surface only covers; the album holds the original.
 
@@ -737,7 +1030,18 @@ def test_public_spotify_extracts_playlist_tracks():
                                         }
                                     ]
                                 },
-                                "albumOfTrack": {"name": "Thriller"},
+                                "albumOfTrack": {
+                                    "name": "Thriller",
+                                    "artists": {
+                                        "items": [
+                                            {
+                                                "profile": {
+                                                    "name": "Various Artists"
+                                                }
+                                            }
+                                        ]
+                                    },
+                                },
                             }
                         }
                     },
@@ -754,6 +1058,48 @@ def test_public_spotify_extracts_playlist_tracks():
     assert tracks[0]["name"] == "Billie Jean"
     assert tracks[0]["artists"] == [{"name": "Michael Jackson"}]
     assert tracks[0]["duration_ms"] == 293802
+    # the album's own artist, so the matcher can tell a compilation cut from
+    # an artist's own release
+    assert tracks[0]["album"] == {
+        "name": "Thriller",
+        "artists": [{"name": "Various Artists"}],
+    }
+
+
+def test_public_spotify_playlist_track_without_album_artists():
+    """A missing album-artist list must not break the payload."""
+    from qobuz_downloader.match._public import PublicSpotify
+
+    class FakePublic:
+        @staticmethod
+        def playlist_info(playlist_id):
+            yield {
+                "items": [
+                    {
+                        "itemV2": {
+                            "data": {
+                                "__typename": "Track",
+                                "uri": "spotify:track:bbb1111111111111111111",
+                                "name": "Billie Jean",
+                                "trackDuration": {"totalMilliseconds": 293802},
+                                "artists": {
+                                    "items": [
+                                        {"profile": {"name": "Michael Jackson"}}
+                                    ]
+                                },
+                                "albumOfTrack": {"name": "Thriller"},
+                            }
+                        }
+                    }
+                ]
+            }
+
+    adapter = PublicSpotify.__new__(PublicSpotify)
+    adapter._public = FakePublic
+
+    tracks = adapter.playlist_tracks("p1")
+
+    assert tracks[0]["album"] == {"name": "Thriller", "artists": []}
 
 
 def test_embed_spotify_maps_track_payload():

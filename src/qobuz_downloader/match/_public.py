@@ -73,13 +73,22 @@ class PublicSpotify(SpotifyMetadata):
                 if not uri.startswith("spotify:track:"):
                     continue
                 artists = union.get("artists", {}).get("items", [])
+                album = union.get("albumOfTrack") or {}
+                # The album's own artist, not the track's: on a compilation or
+                # a soundtrack the two differ, and the matcher needs that to
+                # see the cut is credited to the collection rather than to the
+                # performer.
+                album_artists = [
+                    {"name": name} for name in _artist_names(album.get("artists") or {})
+                ]
                 tracks.append(
                     {
                         "id": uri.rsplit(":", 1)[-1],
                         "name": union.get("name", ""),
                         "artists": [{"name": name} for name in _artist_names(artists)],
                         "album": {
-                            "name": (union.get("albumOfTrack") or {}).get("name", "")
+                            "name": album.get("name", ""),
+                            "artists": album_artists,
                         },
                         "duration_ms": (
                             union.get("trackDuration") or {}

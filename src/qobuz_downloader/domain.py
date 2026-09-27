@@ -21,6 +21,10 @@ class Track:
     duration_seconds: int | None = None
     collection: str | None = None
     track_total: int | None = None
+    # The album's own artist, when it differs from `artist` — the signature of
+    # a compilation or soundtrack cut, whose credit names the collection
+    # rather than the performer.
+    album_artist: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

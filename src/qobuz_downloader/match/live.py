@@ -25,6 +25,13 @@ _THRESHOLD = 0.6
 _DURATION_EXACT = 2
 _DURATION_CLOSE = 5
 
+# A compilation cut carries no usable artist signal, so the album name and the
+# running time carry the match instead. _COMPILATION_ALBUM is how closely the
+# two album names must agree; _COMPILATION_CREDIT is the artist score such a
+# match is worth — below a real performer credit, so it never outranks one.
+_COMPILATION_ALBUM = 0.8
+_COMPILATION_CREDIT = 0.75
+
 # Release noise that Spotify appends to titles but Qobuz usually doesn't
 # carry: remasters, editions, versions, "from the ... soundtrack" tails,
 # featuring credits. Stripped from both sides before comparing titles and
@@ -71,6 +78,36 @@ def _clean_title(title: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
+# Soundtrack wording Spotify puts in the album name and Qobuz usually leaves
+# off: "La La Land (Original Motion Picture Soundtrack)" and "La La Land" name
+# the same release. Kept separate from _BRACKET_NOISE, which cleans titles —
+# widening that one would change title matching everywhere.
+_ALBUM_NOISE = re.compile(
+    r"[([{][^)\]}]*"
+    r"(?:original motion picture|motion picture|soundtrack|ost\b)"
+    r"[^)\]}]*[)\]}]",
+    re.IGNORECASE,
+)
+
+
+def _clean_album(album: str) -> str:
+    """Album name without its soundtrack wording."""
+    return re.sub(r"\s+", " ", _ALBUM_NOISE.sub(" ", album)).strip()
+
+
+def _is_compilation_cut(spotify: Track) -> bool:
+    """True when the track is a compilation/soundtrack cut.
+
+    A collection credits its tracks to itself, so the track's artist differs
+    from the album's own artist. This is what makes an artist-name
+    comparison unusable for the track, and the album name the reliable join.
+    """
+    album_artist = (spotify.album_artist or "").strip()
+    if not album_artist:
+        return False
+    return _normalize(album_artist) != _normalize(spotify.artist)
+
+
 def _similarity(left: str, right: str) -> float:
     a, b = _normalize(left), _normalize(right)
     if not a or not b:
@@ -97,13 +134,27 @@ def _score_track(spotify: Track, candidate: Track) -> float:
     if title < 0.5:
         return 0.0
     artist = _similarity(spotify.artist, candidate.artist)
-    if artist < 0.5:
-        # a shared title alone is not a match: "Ta Abad" by Az Shanbe must
-        # not queue Mohsen Ebrahimzadeh's track of the same name
-        return 0.0
     duration = _duration_score(
         spotify.duration_seconds, candidate.duration_seconds
     )
+    if artist < 0.5:
+        # The artist names disagree. Usually that is the point — a shared
+        # title alone is not a match, so "Ta Abad" by Az Shanbe must not queue
+        # Mohsen Ebrahimzadeh's track of the same name. But on a compilation
+        # the mismatch is bookkeeping, not identity: Spotify's
+        # "Skylar Grey - Twisted" is Qobuz's "Various Artists - Twisted" on the
+        # same album, at the same length. Accept that only when the track is a
+        # compilation cut, the album names agree, and the lengths do too.
+        if not (
+            _is_compilation_cut(spotify)
+            and _similarity(_clean_album(spotify.album), _clean_album(candidate.album))
+            >= _COMPILATION_ALBUM
+            and duration > 0.0
+        ):
+            return 0.0
+        # A collection credit is weaker evidence than a performer credit, so
+        # score it below one: where both exist the real credit wins.
+        artist = _COMPILATION_CREDIT
     if title < 0.9 and duration == 0.0:
         # same artist, similar-looking title but a clearly different
         # recording: "Touching My Soul" vs "Touching Heaven" (a 40s+ gap)
@@ -112,12 +163,14 @@ def _score_track(spotify: Track, candidate: Track) -> float:
 
 
 def _spotify_track(payload: dict) -> Track:
+    album = payload.get("album") or {}
     return Track(
         id=f"spotify:{payload['id']}",
         title=payload.get("name", ""),
         artist=payload.get("artists", [{}])[0].get("name", ""),
-        album=payload.get("album", {}).get("name", ""),
+        album=album.get("name", ""),
         duration_seconds=payload.get("duration_ms", 0) // 1000,
+        album_artist=(album.get("artists") or [{}])[0].get("name"),
     )
 
 
