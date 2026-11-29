@@ -1,0 +1,37 @@
+{
+  "data": [
+    {
+      "id": 900003,
+      "title": "Third EP",
+      "link": "https://www.deezer.com/album/900003",
+      "cover": "https://e-cdns-images.dzcdn.net/images/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/250x250-000000-80-0-0.jpg",
+      "cover_small": "https://e-cdns-images.dzcdn.net/images/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/56x56-000000-80-0-0.jpg",
+      "cover_medium": "https://e-cdns-images.dzcdn.net/images/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/250x250-000000-80-0-0.jpg",
+      "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/500x500-000000-80-0-0.jpg",
+      "cover_xl": "https://e-cdns-images.dzcdn.net/images/cover/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/1000x1000-000000-80-0-0.jpg",
+      "md5_image": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "genre_id": 132,
+      "fans": 3456,
+      "release_date": "2022-03-04",
+      "record_type": "ep",
+      "tracklist": "https://api.deezer.com/album/900003/tracks",
+      "explicit_lyrics": false,
+      "type": "album",
+      "nb_tracks": 1,
+      "artist": {
+        "id": 800001,
+        "name": "The Testers",
+        "link": "https://www.deezer.com/artist/800001",
+        "picture": "https://api.deezer.com/artist/1/image",
+        "picture_small": "https://e-cdns-images.dzcdn.net/images/artist/1/56x56-000000-80-0-0.jpg",
+        "picture_medium": "https://e-cdns-images.dzcdn.net/images/artist/1/250x250-000000-80-0-0.jpg",
+        "picture_big": "https://e-cdns-images.dzcdn.net/images/artist/1/500x500-000000-80-0-0.jpg",
+        "picture_xl": "https://e-cdns-images.dzcdn.net/images/artist/1/1000x1000-000000-80-0-0.jpg",
+        "tracklist": "https://api.deezer.com/artist/800001/top?limit=50",
+        "type": "artist"
+      }
+    }
+  ],
+  "total": 3,
+  "next": null
+}

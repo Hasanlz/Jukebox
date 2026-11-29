@@ -17,6 +17,7 @@ import httpx
 from Crypto.Cipher import Blowfish
 
 from qobuz_downloader.deezer._interface import Deezer
+from qobuz_downloader.deezer._pagination import edge_items
 from qobuz_downloader.domain import Quality, Stream, Track, renumber
 
 log = logging.getLogger(__name__)
@@ -188,16 +189,9 @@ class LiveDeezer(Deezer):
 
     def _edge_items(self, parent: dict, path: str) -> list[dict]:
         """All items of a `tracks` edge, paged (the public API caps at 25)."""
-        edge = parent.get("tracks") or {}
-        items = list(edge.get("data", []))
-        total = edge.get("total") or len(items)
-        while len(items) < total:
-            page = self._public(path, index=len(items))
-            batch = page.get("data", [])
-            if not batch:
-                break
-            items.extend(batch)
-        return items
+        return edge_items(
+            parent, path, self._public, total_hint=parent.get("nb_tracks")
+        )
 
     def _public(self, path: str, index: int = 0) -> dict:
         response = self._http.get(
