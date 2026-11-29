@@ -1,6 +1,6 @@
 # 10 — qBittorrent Web API client
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/13
 Type: task
 Blocked by: 01
@@ -68,22 +68,22 @@ duplicate.
 
 ## Acceptance criteria
 
-- [ ] Login works with username/password and re-authenticates on an expired
+- [x] Login works with username/password and re-authenticates on an expired
       session.
-- [ ] A magnet and a `.torrent` payload are both added with the configured
+- [x] A magnet and a `.torrent` payload are both added with the configured
       save path/category.
-- [ ] The info hash is returned for both forms and is stable across
+- [x] The info hash is returned for both forms and is stable across
       reconnects.
-- [ ] `status` maps every documented qBittorrent state to the internal state,
+- [x] `status` maps every documented qBittorrent state to the internal state,
       including `error` and `missingFiles`.
-- [ ] `wait` returns a completed result with content path, or a typed failure
+- [x] `wait` returns a completed result with content path, or a typed failure
       with the qBittorrent error string.
-- [ ] `files` returns relative names suitable for safe path joins (no absolute
+- [x] `files` returns relative names suitable for safe path joins (no absolute
       paths).
-- [ ] Removing with `delete_files=False` keeps seeding; with `True` removes the
+- [x] Removing with `delete_files=False` keeps seeding; with `True` removes the
       data.
-- [ ] Credentials, cookies and passkeys never appear in logs or exceptions.
-- [ ] All tests run against a fake server; no real qBittorrent is required.
+- [x] Credentials, cookies and passkeys never appear in logs or exceptions.
+- [x] All tests run against a fake server; no real qBittorrent is required.
 
 ## Notes
 
