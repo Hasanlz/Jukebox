@@ -40,6 +40,10 @@ log = logging.getLogger(__name__)
 LOGIN_PATH = "/api/v2/auth/login"
 _INFO_HASH_HEX_LENGTH = 40
 _INFO_HASH_BASE32_LENGTH = 32
+# A real .torrent nests only a handful of levels (dict -> list -> dict).  A
+# hostile payload can otherwise exhaust Python's recursion limit inside the
+# parser and escape as RecursionError instead of a clean "unreadable" result.
+_MAX_BENCODE_DEPTH = 64
 _INFINITE_ETA = 8_640_000
 _MAGNET_QUERY_KEYS = {
     "apikey",
@@ -437,7 +441,11 @@ class _BencodeError(ValueError):
     pass
 
 
-def _parse_bencode(data: bytes, index: int = 0) -> tuple[object, int]:
+def _parse_bencode(
+    data: bytes, index: int = 0, depth: int = 0
+) -> tuple[object, int]:
+    if depth > _MAX_BENCODE_DEPTH:
+        raise _BencodeError("bencode nesting is too deep")
     if index >= len(data):
         raise _BencodeError("unexpected end of bencoded data")
     token = data[index : index + 1]
@@ -457,7 +465,7 @@ def _parse_bencode(data: bytes, index: int = 0) -> tuple[object, int]:
                 raise _BencodeError("unterminated list")
             if data[index : index + 1] == b"e":
                 return values, index + 1
-            value, index = _parse_bencode(data, index)
+            value, index = _parse_bencode(data, index, depth + 1)
             values.append(value)
     if token == b"d":
         values: dict[bytes, object] = {}
@@ -467,10 +475,10 @@ def _parse_bencode(data: bytes, index: int = 0) -> tuple[object, int]:
                 raise _BencodeError("unterminated dictionary")
             if data[index : index + 1] == b"e":
                 return values, index + 1
-            key, index = _parse_bencode(data, index)
+            key, index = _parse_bencode(data, index, depth + 1)
             if not isinstance(key, bytes):
                 raise _BencodeError("dictionary key is not a byte string")
-            value, index = _parse_bencode(data, index)
+            value, index = _parse_bencode(data, index, depth + 1)
             values[key] = value
     if token.isdigit():
         colon = data.find(b":", index)
@@ -496,11 +504,11 @@ def _info_span(data: bytes) -> tuple[int, int] | None:
     while index < len(data):
         if data[index : index + 1] == b"e":
             return span
-        key, index = _parse_bencode(data, index)
+        key, index = _parse_bencode(data, index, 1)
         if not isinstance(key, bytes):
             return None
         start = index
-        _, index = _parse_bencode(data, index)
+        _, index = _parse_bencode(data, index, 1)
         if key == b"info":
             span = (start, index)
     return None
@@ -509,7 +517,9 @@ def _info_span(data: bytes) -> tuple[int, int] | None:
 def _torrent_name(data: bytes) -> str | None:
     try:
         payload, _ = _parse_bencode(data)
-    except _BencodeError:
+    except (_BencodeError, RecursionError):
+        # RecursionError is defense in depth: _parse_bencode bounds nesting
+        # itself, but an unreadable payload must never escape this helper.
         return None
     if not isinstance(payload, dict):
         return None
@@ -565,7 +575,9 @@ def info_hash_from_torrent(data: bytes) -> str | None:
     """SHA-1 of the bencoded ``info`` dictionary, or ``None`` if unreadable."""
     try:
         span = _info_span(data)
-    except _BencodeError:
+    except (_BencodeError, RecursionError):
+        # RecursionError is defense in depth: _parse_bencode bounds nesting
+        # itself, but unreadable data must always yield None, not an exception.
         return None
     if span is None:
         return None
