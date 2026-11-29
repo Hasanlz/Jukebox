@@ -34,12 +34,18 @@ from qobuz_downloader.torrent._qbittorrent import (
     map_torrent_state,
     normalize_info_hash,
 )
+from qobuz_downloader.torrent._release import (
+    ParsedRelease,
+    classify_quality,
+    parse_release,
+)
 
 __all__ = [
     "AuthenticationError",
     "DEFAULT_CATEGORIES",
     "IndexerError",
     "LiveTorznab",
+    "ParsedRelease",
     "QBittorrentClient",
     "QBittorrentConfig",
     "QBittorrentError",
@@ -55,10 +61,12 @@ __all__ = [
     "TorrentState",
     "TorrentStatus",
     "TorznabIndexer",
+    "classify_quality",
     "info_hash_from_magnet",
     "info_hash_from_torrent",
     "map_torrent_state",
     "normalize_info_hash",
+    "parse_release",
     "parse_torznab",
     "redact",
 ]
