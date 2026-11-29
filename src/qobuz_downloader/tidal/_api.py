@@ -2,8 +2,7 @@
 
 The partner token is the one Tidal's embed player uses.  It reads catalog
 metadata without a user login, so the intake adapter needs nothing else from
-this package.  Streaming still lives in :mod:`qobuz_downloader.tidal.live`
-and keeps its device login.
+this package.  The streaming client and its device login have been removed.
 """
 
 from __future__ import annotations

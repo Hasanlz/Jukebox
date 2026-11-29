@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quaver setup wizard — cross-platform installer for qobuz-downloader + TUI.
+"""Quaver setup wizard — cross-platform installer for music-downloader + TUI.
 
 Run from anywhere inside a checkout:
 
@@ -10,11 +10,13 @@ Flags:
     --defaults     accept defaults for every prompt (keeps saved values)
     --check        health-check an existing setup; change nothing
     --skip-install skip venv/pip stages (use with --check or a ready venv)
-    --no-test      skip the live credential test
+    --no-test      skip the live connection test
 
-Walks the human through the stages only a person can do (Qobuz account,
-credentials from the browser), runs the mechanical stages (venv, pip, global
-command), writes the app's own settings file, and ends with a real login test.
+Walks the human through the stages only a person can do (qBittorrent Web UI
+and Torznab endpoint values), runs the mechanical stages (venv, pip, global
+command), writes the app's own settings file, and ends with real connection
+tests against qBittorrent and the indexer.  There is no Qobuz account step:
+the metadata platforms need no login.
 """
 
 from __future__ import annotations
@@ -27,7 +29,6 @@ import shutil
 import subprocess
 import sys
 import textwrap
-import webbrowser
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -104,8 +105,8 @@ def banner(title: str) -> None:
     clear()
     print(f"\n{BOLD}{BLUE}  {title}{RESET}")
     print(f"  {DIM}{TOTAL_STAGES} stages{RESET}\n")
-    print(f"  {DIM}This wizard drives the browser and asks you for the few values only")
-    print("  you can provide. Stop with Ctrl-C any time; it remembers saved values.")
+    print(f"  {DIM}This wizard asks for the few service values only you can provide.")
+    print("  Stop with Ctrl-C any time; it remembers saved values.")
     print(f"{RESET}")
     pause("Ready to start?")
 
@@ -141,19 +142,17 @@ def ask(prompt: str, default: str = "") -> str:
 
 def ask_secret(prompt: str) -> str:
     if DEFAULTS:
-        return ""  # keep the stored secret
+        return ""
     try:
         return getpass.getpass(f"  {BOLD}{prompt}{RESET} ").strip()
     except (EOFError, OSError):
         cancel()
 
 
-def open_url(url: str) -> None:
-    step(f"opening {url}")
-    try:
-        webbrowser.open(url)
-    except Exception:
-        warn(f"could not open a browser — visit it manually: {url}")
+def ask_secret_or_keep(prompt: str, current: str) -> str:
+    """Ask for a secret, but keep the stored one when nothing is typed."""
+    value = ask_secret(prompt)
+    return value or current
 
 
 def cancel() -> None:
@@ -186,17 +185,26 @@ def load_settings() -> dict:
     except (OSError, ValueError):
         data = {}
     base = {
-        "download_dir": str(Path.home() / "Music" / "Qobuz"),
+        "download_dir": str(Path.home() / "Music"),
         "quality": "hires",
         "dir_template": "{artist}/{album}",
         "file_template": "{tracknumber} - {title}",
         "lyrics": True,
-        "remember": True,
-        "email": "",
-        "password": "",
-        "token": "",
-        "app_id": "",
-        "app_secret": "",
+        "min_seeders": 1,
+        "keep_torrents": False,
+        "allow_lossy": False,
+        "allow_better": False,
+        "metadata_platform": "deezer",
+        "indexer_url": "",
+        "indexer_api_key": "",
+        "indexer_categories": "3000,3010,3040",
+        "indexer_timeout": 30.0,
+        "qbittorrent_url": "",
+        "qbittorrent_username": "",
+        "qbittorrent_password": "",
+        "qbittorrent_api_key": "",
+        "qbittorrent_category": "",
+        "qbittorrent_save_path": "",
     }
     for key, value in data.items():
         if key in base:
@@ -306,63 +314,75 @@ def stage_install(venv: Path) -> bool:
     return True
 
 
-def stage_subscription() -> None:
-    stage("Qobuz account")
-    say("Downloading needs an ACTIVE Qobuz subscription — free accounts cannot")
-    say("download, and Hi-Res (24-bit) files need the Studio plan.")
-    if not DEFAULTS:
-        open_url("https://www.qobuz.com/gb/shop/account")
-    if not confirm("I have an active Qobuz subscription"):
-        warn("without a subscription the app cannot download — get one at qobuz.com")
-        say("The wizard will finish setup anyway; come back once subscribed.")
-        skipped.append("active Qobuz subscription")
-
-
-def stage_credentials(settings: dict) -> dict:
-    stage("Credentials")
-    say("Recommended: email + password. The app signs in, fetches its app id and")
-    say("secret automatically, and refreshes the session token for you.")
-    say("Expert: you can paste a user-auth token + app id/secret from browser")
-    say("developer tools instead — choose that only if you know where they are.")
-    existing = settings["email"] or settings["token"]
-    if existing:
-        say("")
-        if settings["email"]:
-            good(f"remembered email: {settings['email']}")
-        else:
-            good("remembered auth token is configured")
-        if DEFAULTS or not confirm("replace credentials"):
-            return settings
+def stage_indexer(settings: dict) -> dict:
+    stage("Torznab indexer")
+    say("The tool searches one Torznab endpoint. Prowlarr or Jackett serves it:")
+    say("  Prowlarr → Indexers → a Torznab URL (or the app's own Torznab URL)")
+    say("  Jackett  → the all-indexers Torznab URL")
+    say("No torrent site is scraped directly.")
+    if settings["indexer_url"]:
+        good(f"remembered indexer: {settings['indexer_url']}")
     say("")
-    if not DEFAULTS and confirm("sign in with email + password (recommended)"):
-        settings["token"] = settings["app_id"] = settings["app_secret"] = ""
-        settings["email"] = ask("Qobuz email:")
-        settings["password"] = ask_secret("Qobuz password (hidden):")
-        settings["remember"] = True
-        return settings
-    note("token mode: in the browser's developer tools (F12) on qobuz.com while")
-    note("logged in, open any request to www.qobuz.com/api.json/0.2/... and copy")
-    note("app_id and user_auth_token from it; the app secret comes from your")
-    note("token provider / tool that issued the token.")
-    settings["email"] = settings["password"] = ""
-    settings["app_id"] = ask("app id (9 digits):")
-    settings["app_secret"] = ask_secret("app secret (32 chars):")
-    settings["token"] = ask_secret("user auth token:")
-    settings["remember"] = True
+    settings["indexer_url"] = ask(
+        "Torznab URL", settings["indexer_url"]
+    )
+    settings["indexer_api_key"] = ask_secret_or_keep(
+        "Torznab API key (hidden, Enter keeps the saved one):",
+        settings["indexer_api_key"],
+    )
+    settings["indexer_categories"] = ask(
+        "categories (comma-separated)", settings["indexer_categories"]
+    )
+    return settings
+
+
+def stage_qbittorrent(settings: dict) -> dict:
+    stage("qBittorrent")
+    say("qBittorrent 4.6+ must be running with its Web UI enabled.")
+    say("Use a username + password, or an API key; both are stored locally.")
+    if settings["qbittorrent_url"]:
+        good(f"remembered qBittorrent: {settings['qbittorrent_url']}")
+    say("")
+    settings["qbittorrent_url"] = ask(
+        "qBittorrent Web UI URL", settings["qbittorrent_url"]
+    )
+    settings["qbittorrent_username"] = ask(
+        "username", settings["qbittorrent_username"]
+    )
+    settings["qbittorrent_password"] = ask_secret_or_keep(
+        "password (hidden, Enter keeps the saved one):",
+        settings["qbittorrent_password"],
+    )
+    settings["qbittorrent_api_key"] = ask_secret_or_keep(
+        "API key (hidden, optional, Enter keeps the saved one):",
+        settings["qbittorrent_api_key"],
+    )
+    settings["qbittorrent_category"] = ask(
+        "category (optional)", settings["qbittorrent_category"]
+    )
+    settings["qbittorrent_save_path"] = ask(
+        "torrent save path (optional)", settings["qbittorrent_save_path"]
+    )
     return settings
 
 
 def stage_preferences(settings: dict) -> dict:
     stage("Preferences")
-    settings["download_dir"] = ask("download directory", settings["download_dir"])
+    settings["download_dir"] = ask("library directory", settings["download_dir"])
     say("")
-    say("quality ceiling — files download at the best available up to this:")
+    say("quality ceiling — releases are chosen at the best tier up to this:")
     say("   cd = 16-bit/44.1 kHz · hires96 = 24-bit/96 kHz · hires = 24-bit/192 kHz")
     quality = ask("quality (cd/hires96/hires)", settings["quality"]).lower()
     settings["quality"] = quality if quality in ("cd", "hires96", "hires") else "hires"
     lyrics = ask("save synced lyrics (.lrc) alongside files? (y/n)",
                  "y" if settings["lyrics"] else "n").lower()
     settings["lyrics"] = lyrics != "n"
+    lossy = ask("allow MP3 when no lossless release exists? (y/n)",
+                "y" if settings["allow_lossy"] else "n").lower()
+    settings["allow_lossy"] = lossy == "y"
+    better = ask("allow a release above the quality ceiling? (y/n)",
+                 "y" if settings["allow_better"] else "n").lower()
+    settings["allow_better"] = better == "y"
     return settings
 
 
@@ -411,46 +431,88 @@ def stage_global_command(venv: Path) -> None:
             good("~/.local/bin is on PATH — `quaver` will just work")
 
 
-def stage_test(settings: dict, venv: Path) -> None:
-    stage("Test sign-in")
-    if NO_TEST:
-        skipped.append("live sign-in test (--no-test)")
-        return
-    if not (settings["email"] or settings["token"]):
-        warn("no credentials stored — run `quaver` and log in via its login screen")
-        return
-    say("contacting Qobuz with your credentials…")
-    snippet = textwrap.dedent(
+def _connection_snippet() -> str:
+    return textwrap.dedent(
         """
         import json, sys
         settings = json.load(sys.stdin)
-        sys.path.insert(0, %r)
-        from quaver.login import authenticate
+        from qobuz_downloader.torrent import (
+            LiveTorznab,
+            QBittorrentClient,
+            QBittorrentConfig,
+        )
+
+        categories = tuple(
+            part.strip()
+            for part in settings.get("indexer_categories", "").split(",")
+            if part.strip()
+        )
+        indexer = LiveTorznab(
+            settings["indexer_url"],
+            settings.get("indexer_api_key", ""),
+            categories=categories or ("3000", "3010", "3040"),
+            timeout=float(settings.get("indexer_timeout") or 30),
+        )
         try:
-            mode = "token" if settings.get("token") else "email"
-            client = authenticate(mode, email=settings.get("email", ""),
-                                  password=settings.get("password", ""))
-            tracks = client.search_tracks("never gonna give", 1)
-            print("OK", len(tracks))
-        except Exception as error:
-            print("FAIL", type(error).__name__, str(error)[:200])
-            raise SystemExit(1)
+            indexer.caps()
+            print("INDEXER OK")
+        finally:
+            indexer.close()
+
+        client = QBittorrentClient(
+            QBittorrentConfig(
+                url=settings["qbittorrent_url"],
+                username=settings.get("qbittorrent_username") or None,
+                password=settings.get("qbittorrent_password") or None,
+                api_key=settings.get("qbittorrent_api_key") or None,
+                category=settings.get("qbittorrent_category") or None,
+                save_path=settings.get("qbittorrent_save_path") or None,
+            )
+        )
+        try:
+            print("QBITTORRENT OK", client.version())
+        finally:
+            client.close()
         """
-    ) % str(REPO_ROOT / "tui" / "src")
-    result = subprocess.run(
-        [str(venv_python(venv)), "-c", snippet],
-        input=json.dumps(settings),
-        capture_output=True, text=True,
     )
-    line = (result.stdout + result.stderr).strip().splitlines()
-    last = line[-1] if line else ""
+
+
+def stage_test(settings: dict, venv: Path) -> None:
+    stage("Test connections")
+    if NO_TEST:
+        skipped.append("live connection test (--no-test)")
+        return
+    missing: list[str] = []
+    if not settings["indexer_url"] or not settings["indexer_api_key"]:
+        missing.append("Torznab URL + API key")
+    if not settings["qbittorrent_url"] or not (
+        settings["qbittorrent_api_key"]
+        or (settings["qbittorrent_username"] and settings["qbittorrent_password"])
+    ):
+        missing.append("qBittorrent URL + credentials")
+    if missing:
+        warn("not configured yet: " + ", ".join(missing))
+        note("run `quaver` and use Settings (,) once the services are running")
+        skipped.append("live connection test")
+        return
+    say("contacting the Torznab indexer and qBittorrent…")
+    result = subprocess.run(
+        [str(venv_python(venv)), "-c", _connection_snippet()],
+        input=json.dumps(settings),
+        capture_output=True,
+        text=True,
+    )
+    output = (result.stdout + result.stderr).strip()
+    lines = [line for line in output.splitlines() if line.strip()]
     if result.returncode == 0:
-        good("sign-in works — Qobuz API reachable")
+        for line in lines:
+            good(line)
     else:
-        fail(f"sign-in test failed: {last}")
-        note("check subscription / credentials, or your proxy (socks:// is fine —")
-        note("quaver normalizes it), then run `quaver` to try again interactively.")
-        skipped.append("live sign-in test")
+        fail("connection test failed")
+        for line in lines[-6:]:
+            note(line)
+        note("check that both services are running and reachable, then re-run")
+        skipped.append("live connection test")
 
 
 def summary(settings: dict, venv: Path) -> None:
@@ -460,7 +522,8 @@ def summary(settings: dict, venv: Path) -> None:
         note(f"wrote: {item}")
     exe = venv_script(venv, "quaver")
     step(f"start the app:  {exe if os.name == 'nt' else 'quaver'}")
-    note(f"downloads land in: {settings['download_dir']}")
+    step("or use the CLI:  music-downloader URL --dir ~/Music")
+    note(f"library: {settings['download_dir']}")
     note(f"settings: {settings_path()}")
     say("")
     extra = shutil.which("mpv") or shutil.which("ffplay")
@@ -474,6 +537,9 @@ def summary(settings: dict, venv: Path) -> None:
             step("brew install ffmpeg   (or: brew install mpv)")
         else:
             step("sudo apt install ffmpeg   (or: sudo apt install mpv)")
+    if not (shutil.which("unrar") or shutil.which("7z") or shutil.which("bsdtar")):
+        note("archive note: install the `archives` extra and an extractor for")
+        note(".rar/.7z releases (pip install -e \".[archives]\" + unrar or 7z)")
     if skipped:
         print("")
         warn("still to do by hand:")
@@ -505,10 +571,14 @@ def health_check(venv: Path) -> int:
             fail(f"unreadable settings: {path}"); problems += 1
         else:
             good(f"settings: {path}")
-            if data.get("email") or data.get("token"):
-                good("credentials remembered")
+            if data.get("indexer_url") and data.get("indexer_api_key"):
+                good("Torznab indexer configured")
             else:
-                warn("no credentials — log in inside quaver or re-run wizard.py")
+                warn("Torznab indexer not configured — run wizard.py")
+            if data.get("qbittorrent_url"):
+                good("qBittorrent configured")
+            else:
+                warn("qBittorrent not configured — run wizard.py")
     else:
         warn(f"no settings file ({path})")
     return 1 if problems else 0
@@ -531,7 +601,7 @@ def main() -> int:
     if args.check:
         return health_check(venv)
 
-    banner("Quaver setup — qobuz-downloader + terminal UI")
+    banner("Quaver setup — music-downloader + terminal UI")
     stage_system()
     if args.skip_install:
         installed = venv_python(venv).exists()
@@ -542,8 +612,8 @@ def main() -> int:
     if not installed:
         warn("install skipped/failed — continuing with setup anyway")
     settings = load_settings()
-    stage_subscription()
-    settings = stage_credentials(settings)
+    settings = stage_indexer(settings)
+    settings = stage_qbittorrent(settings)
     settings = stage_preferences(settings)
     save_settings(settings)
     if installed:

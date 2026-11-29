@@ -27,8 +27,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from qobuz_downloader.domain import Album, Artist, Playlist, Track
-from qobuz_downloader.engine import _tags
-from qobuz_downloader.engine._source import ByteResponse, ByteSource
+from qobuz_downloader import tags
+from qobuz_downloader.bytesource import ByteResponse, ByteSource
 from qobuz_downloader.intake import FakePlatform
 from qobuz_downloader.lyrics import LyricsSource
 from qobuz_downloader.torrent import (
@@ -110,7 +110,7 @@ def _tagged(data: bytes, track: Track, extension: str) -> bytes:
     path = Path(name)
     try:
         path.write_bytes(data)
-        _tags.apply(path, track, None, NullSource(), audio_format=extension)
+        tags.apply(path, track, None, NullSource(), audio_format=extension)
         return path.read_bytes()
     finally:
         path.unlink(missing_ok=True)

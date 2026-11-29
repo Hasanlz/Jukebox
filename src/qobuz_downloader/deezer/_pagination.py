@@ -6,8 +6,8 @@ The public API caps every collection at 25 items per page:
 * a follow-up request returns a bare ``{data, total, next}`` page;
 * an artist's albums are a bare ``{data, total, next}`` collection.
 
-Both the streaming client and the metadata-only intake adapter need the same
-rules, so they live here instead of being copied.  Fetching is injected as a
+The metadata-only intake adapter needs these rules, so they live here
+instead of being copied.  Fetching is injected as a
 ``(path, index) -> payload`` callable; this module never talks to the network
 and knows nothing about credentials.
 """

@@ -1,109 +1,141 @@
-# Qobuz Downloader
+# Qobuz Downloader / Music Downloader
 
-Saves lossless audio files from a Qobuz (or Tidal) subscription to the local disk.
+Finds music releases on torrent indexers and imports them into a local
+library. Spotify, Qobuz, Deezer and Tidal URLs supply metadata only; audio
+comes from torrents through qBittorrent.
+
+The Python package and repository slug remain `qobuz-downloader`; the
+console command is also installed as `music-downloader`.
 
 ## Language
 
-### Catalog
+### Metadata
 
-**Source**:
-A download platform: Qobuz, Tidal, or Deezer. Every Track id in the
-Queue carries (or implies) its Source — `tidal:233554206`,
-`deezer:73997802`; bare ids are Qobuz.
-_Avoid_: provider, service
-
-**Source order**:
-The preference order Sources are searched in: the chosen platform first
-(`--source`), the rest as Fallback. A Source joins only when it has
-credentials (can stream); `best` means: search all credentialed
-Sources, download the highest Quality.
+**Metadata platform**:
+Spotify, Qobuz, Deezer or Tidal — scraped for item metadata, never for
+audio. A platform needs no account, login, token, ARL or subscription.
+_Avoid_: source, provider, streaming service
 
 **Item**:
-Anything addressable by a platform URL: a Track, Album, Artist, or
-Playlist. Qobuz, Tidal and Deezer URLs name their own Items directly;
-Spotify URLs identify nothing until Matched.
-_Avoid_: resource, entity
+Anything addressable by a platform URL: a Track, Album, Artist or Playlist.
 
 **Track**:
-A single piece of music on a Source; the smallest downloadable unit.
+A single piece of music named by a metadata platform. It is not itself a
+download; it becomes a Wanted occurrence.
 _Avoid_: song
 
 **Album**:
-A release containing Tracks.
-_Avoid_: release, record
+A release containing Tracks, with its own artist and year.
 
 **Artist**:
-A person or group on Qobuz. Downloading an Artist means downloading their Albums.
+A person or group. An Artist URL expands to that artist's Albums.
 
 **Playlist**:
-An ordered list of Tracks. Not audio itself — downloading a Playlist means downloading its Tracks.
+An ordered list of Tracks. Order and repeated entries are preserved.
+
+**Metadata error**:
+A URL resolved, but the platform's metadata could not be read. Never a
+request for credentials.
+
+### Acquisition
+
+**Wanted occurrence**:
+One requested position in an album, playlist, artist expansion or direct
+track. Its identity is stable across playlist reorders:
+`(track, platform, native track id)` for a direct track,
+`(album, platform, native album id, disc, track number)` for an album track,
+and `(playlist, platform, native playlist id, native track id, ordinal)` for a
+playlist entry. Two entries of the same track in one playlist are two
+occurrences.
+
+**Acquisition**:
+The unit searched and downloaded as a whole — usually an album pack, or a
+single track when no pack fits. One album pack can satisfy several Wanted
+occurrences.
+_Avoid_: job, download
+
+**Release**:
+A torrent candidate returned by an Indexer, carrying a parsed
+format/quality, health (seeders/peers), size and a magnet or `.torrent` URL.
+
+**Indexer**:
+A Torznab source behind Prowlarr or Jackett. The tool talks to one Torznab
+endpoint; the aggregator owns per-site authentication and markup.
+_Avoid_: tracker, scraper
+
+**Selection**:
+Choosing one Release for an Acquisition under the quality ceiling, match
+confidence, health and deterministic tie-breaks.
+
+**Fallback**:
+Using something other than the first choice — a lower Quality than the
+ceiling, a different Release than the first candidate, or an album pack for a
+single track. The user is always told when a fallback happened.
+
+**Unmatched**:
+A Wanted occurrence with no acceptable Release. It is reported with a
+specific reason and stays in the Queue — never silently skipped.
 
 ### Audio
 
 **Quality**:
-Which of the available audio formats a Track is delivered in. A ladder from lowest to highest: Lossy, CD quality, Hi-Res.
-_Avoid_: bitrate, format
+A ladder from lowest to highest: Lossy, CD, Hi-Res 96, Hi-Res 192.
 
 **Lossless**:
 FLAC audio. Both CD quality and Hi-Res are Lossless.
-_Avoid_: hi-fi, hifi (ambiguous — could mean any Lossless)
+_Avoid_: hi-fi, hifi (ambiguous)
 
 **CD quality**:
-16-bit / 44.1 kHz FLAC.
+16-bit FLAC at a sample rate of 48 kHz or less.
 
 **Hi-Res**:
-FLAC above CD quality, up to 24-bit / 192 kHz.
+FLAC above CD quality. Hi-Res 96 is at most 96 kHz; Hi-Res 192 is above it.
 _Avoid_: hi-fi, hifi
 
 **Lossy**:
-MP3 320 kbps audio.
+MP3, including MP3 320.
 
-### Intake
-
-**Qobuz URL**:
-A URL identifying a Qobuz Item directly. Needs no Match.
-
-**Spotify URL**:
-A URL identifying a track, album, or playlist on Spotify. Identifies no Qobuz Item until Matched. Spotify serves no downloadable audio — it is a metadata source for Match only.
-
-**Match**:
-The Track found to correspond to a Spotify URL's item. Matching can fail.
-_Avoid_: resolve, convert, translate
-
-**Unmatched**:
-A Spotify item with no satisfactory Match on any Source. Reported to the user and marked in the Queue — never silently skipped.
+**Quality ceiling**:
+The highest Quality a Selection may choose, set by `--quality`. It replaces
+the old "Preferred Quality" idea: it caps the choice instead of requesting a
+particular stream.
+_Avoid_: preferred quality, target quality
 
 ### Downloading
 
-**Download**:
-Retrieving a Track at a chosen Quality and saving it as a local audio file.
-_Avoid_: stream-rip, rip, capture
+**Torrent client**:
+The external qBittorrent Web API (v2) that downloads a selected Release. The
+tool does not embed a BitTorrent client or DHT crawler.
 
-**Subscription**:
-The user's membership (e.g. Qobuz Studio, Tidal HiFi). It caps the highest Quality a Track can be downloaded at.
+**Import**:
+Copying verified audio out of a completed torrent into the local library
+with naming, tags and lyrics. Import is idempotent and never overwrites a
+different file silently.
 
-**Preferred Quality**:
-The Quality a Download requests. Hi-Res by default; the user may cap it (e.g. to CD quality).
-
-**Fallback**:
-Using something other than the first choice — a lower Quality than the
-Preferred Quality, or another Source than the chosen one — because the
-first choice doesn't offer the Track. The user is always told when a
-Download falls back.
-_Avoid_: downgrade notice, quality drop
+**Seed**:
+Leaving a completed torrent in qBittorrent after Import. By default the
+torrent and its data are removed after Import; `--keep-torrents` leaves it
+seeding.
 
 **Partial download**:
-A local file for a Track that exists on disk but is not a complete, valid Download. Treated as a failure.
+A local file or torrent that is not a complete, verified Import. Treated as a
+failure and retried or rejected.
 
 **Queue**:
-The persistent list of wanted Tracks and their download status (pending, complete, failed), surviving across runs.
+The persistent acquisition store (SQLite or in-memory) holding
+acquisitions, wanted occurrences, candidates and torrent hashes across runs.
+_Avoid_: playlist, track list
+
+**Resume**:
+Running the tool without URLs, or re-running the same URL: completed
+Acquisitions are skipped, active torrents are reattached by info hash, and
+pending/failed rows are retried without re-reading the source playlists.
 
 **Naming template**:
-A user-defined pattern, with placeholders like artist, album, and title, that determines the names of downloaded files and the directories they live in.
+A user-defined pattern, with placeholders such as artist, album, title, disc
+and year, that determines the names of imported files and directories.
 _Avoid_: format string, naming scheme
 
 **Lyrics file**:
-A sidecar .lrc file, timestamped line by line, saved next to the audio of a Track when lyrics are found for it.
-
-**Resume**:
-Running the tool without URLs. Drains the Queue's pending Tracks, re-queuing failed ones, without touching the source playlists again.
+A sidecar `.lrc` file, timestamped line by line, saved next to an imported
+track when lyrics are found for it.

@@ -1,7 +1,6 @@
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
-from pathlib import Path
 from typing import Any
 
 
@@ -30,8 +29,8 @@ class Track:
     # rather than the performer.
     album_artist: str | None = None
     # Provenance for the torrent intake: which metadata platform produced the
-    # track and its native identifier there. Both stay optional so the old
-    # streaming path keeps constructing tracks unchanged.
+    # track and its native identifier there. Both stay optional so an adapter
+    # that only knows a title can still construct a track.
     platform: str | None = None
     native_id: str | None = None
     # Fields the torrent matcher needs beyond what streaming ever used.
@@ -54,8 +53,8 @@ class Album:
     platform: str | None = None
     native_id: str | None = None
     # An intake adapter may return the album's tracks on the album object
-    # instead of exposing a separate ``album_tracks`` call.  Streaming
-    # albums leave it empty.
+    # instead of exposing a separate ``album_tracks`` call.  Adapters that
+    # need a second request leave it empty.
     tracks: tuple[Track, ...] = ()
 
 
@@ -140,56 +139,3 @@ def renumber(
         )
         for position, track in enumerate(tracks, start=1)
     ]
-
-
-@dataclass(frozen=True, slots=True)
-class Stream:
-    url: str
-    quality: Quality
-    sampling_rate: float | None = None
-    bit_depth: int | None = None
-    # A platform-specific byte source the engine should stream through
-    # instead of plain HTTP (Deezer's decrypting source; ADR 0002).
-    # Optional to keep plain-HTTP sources (Qobuz, Tidal) unchanged.
-    byte_source: object | None = field(default=None, kw_only=True)
-
-
-@dataclass(frozen=True, slots=True)
-class Complete:
-    path: Path
-    quality: Quality
-    fell_back: bool
-    sampling_rate: float | None = None
-    bit_depth: int | None = None
-    lyrics_saved: bool = False
-    upgraded: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class Failed:
-    reason: str
-
-
-type Outcome = Complete | Failed
-
-
-@dataclass(frozen=True, slots=True)
-class UnmatchedTrack:
-    title: str
-    artist: str
-    reason: str
-
-
-@dataclass(frozen=True, slots=True)
-class Matched:
-    tracks: list[Track]
-    unmatched: list[UnmatchedTrack] = field(default_factory=list)
-
-
-@dataclass(frozen=True, slots=True)
-class Unmatched:
-    url: str
-    reason: str
-
-
-type MatchResult = Matched | Unmatched

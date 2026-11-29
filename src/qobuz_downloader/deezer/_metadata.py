@@ -3,8 +3,8 @@
 This adapter turns a Deezer track, album, artist or playlist id into the
 domain objects the torrent intake router understands.  It talks to
 ``https://api.deezer.com`` exclusively: no account cookie, no private web
-session, no login and no media URL or decryption.  Streaming stays in
-:mod:`deezer.live` for the old CLI/TUI and is never imported here.
+session, no login and no media URL or decryption.  The streaming client has
+been removed; this adapter is the only Deezer code left.
 
 The public API's shapes are deliberately tolerated rather than assumed:
 album and playlist payloads embed the first page of tracks under
