@@ -1,6 +1,6 @@
 # 06 — Tidal intake from public metadata
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/9
 Type: task
 Blocked by: 02
@@ -30,15 +30,15 @@ kind must work anonymously, including artist discographies.
 
 ## Acceptance criteria
 
-- [ ] Tidal track/album/artist/playlist URLs resolve with no cached login.
-- [ ] An artist URL returns all albums across pages, and each album's tracks.
-- [ ] Multi-disc albums carry the volume/disc number.
-- [ ] Playlist order and duplicates are preserved.
-- [ ] Year, ISRC, cover and track total are populated where present.
-- [ ] No call to `ensure_login`, `has_login`, or the playback endpoint occurs
+- [x] Tidal track/album/artist/playlist URLs resolve with no cached login.
+- [x] An artist URL returns all albums across pages, and each album's tracks.
+- [x] Multi-disc albums carry the volume/disc number.
+- [x] Playlist order and duplicates are preserved.
+- [x] Year, ISRC, cover and track total are populated where present.
+- [x] No call to `ensure_login`, `has_login`, or the playback endpoint occurs
       during intake.
-- [ ] A 404 maps to `metadata error` with the Tidal id.
-- [ ] Offline tests cover the four item kinds and pagination.
+- [x] A 404 maps to `metadata error` with the Tidal id.
+- [x] Offline tests cover the four item kinds and pagination.
 
 ## Notes
 

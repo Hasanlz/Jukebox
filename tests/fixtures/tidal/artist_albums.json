@@ -1,0 +1,41 @@
+{
+  "items": [
+    {
+      "id": 501,
+      "title": "The Wall",
+      "type": "ALBUM",
+      "numberOfTracks": 4,
+      "numberOfVolumes": 2,
+      "numberOfItems": 4,
+      "releaseDate": "1979-11-30",
+      "cover": "11111111-aaaa-bbbb-cccc-222222222222",
+      "artist": {"id": 7804, "name": "Pink Floyd", "type": "MAIN"},
+      "artists": [{"id": 7804, "name": "Pink Floyd", "type": "MAIN"}]
+    },
+    {
+      "id": 502,
+      "title": "Animals",
+      "type": "ALBUM",
+      "numberOfTracks": 3,
+      "numberOfVolumes": 1,
+      "numberOfItems": 3,
+      "releaseDate": "1977-01-23",
+      "cover": "33333333-aaaa-bbbb-cccc-444444444444",
+      "artist": {"id": 7804, "name": "Pink Floyd", "type": "MAIN"},
+      "artists": [{"id": 7804, "name": "Pink Floyd", "type": "MAIN"}]
+    },
+    {
+      "id": 503,
+      "title": "Meddle",
+      "type": "ALBUM",
+      "numberOfTracks": 2,
+      "numberOfVolumes": 1,
+      "numberOfItems": 2,
+      "releaseDate": "1971-10-30",
+      "cover": "55555555-aaaa-bbbb-cccc-666666666666",
+      "artist": {"id": 7804, "name": "Pink Floyd", "type": "MAIN"},
+      "artists": [{"id": 7804, "name": "Pink Floyd", "type": "MAIN"}]
+    }
+  ],
+  "totalNumberOfItems": 3
+}

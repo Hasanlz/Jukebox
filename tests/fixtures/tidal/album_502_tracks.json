@@ -1,0 +1,35 @@
+{
+  "items": [
+    {
+      "id": 2001,
+      "title": "Pigs on the Wing 1",
+      "duration": 85,
+      "trackNumber": 1,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7700001",
+      "artists": [{"name": "Pink Floyd"}],
+      "albumTitle": "Animals"
+    },
+    {
+      "id": 2002,
+      "title": "Dogs",
+      "duration": 1025,
+      "trackNumber": 2,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7700002",
+      "artists": [{"name": "Pink Floyd"}],
+      "albumTitle": "Animals"
+    },
+    {
+      "id": 2003,
+      "title": "Pigs (Three Different Ones)",
+      "duration": 681,
+      "trackNumber": 3,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7700003",
+      "artists": [{"name": "Pink Floyd"}],
+      "albumTitle": "Animals"
+    }
+  ],
+  "totalNumberOfItems": 3
+}
