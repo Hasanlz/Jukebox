@@ -1,6 +1,6 @@
 # 14 — TUI adaptation and local playback
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/17
 Type: task
 Blocked by: 13

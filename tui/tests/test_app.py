@@ -1,114 +1,227 @@
-"""End-to-end tests for the TUI driven through Textual's Pilot with fakes."""
+"""Offline end-to-end TUI tests with fake platforms, indexer, client and importer."""
 
 from __future__ import annotations
 
-import argparse
 import asyncio
-import sqlite3
-import struct
 import time
+from dataclasses import replace
 from pathlib import Path
-from textual.widgets import DataTable, Input, Label, RadioButton, Select
 
-from qobuz_downloader.domain import (
-    Album,
-    Matched,
-    Quality,
-    Stream,
-    Track,
-    UnmatchedTrack,
+from textual.widgets import DataTable, Input, Select
+
+from qobuz_downloader.domain import Album, Quality, Release, Track
+from qobuz_downloader.intake import FakePlatform
+from qobuz_downloader.queue import SqliteQueue
+from qobuz_downloader.queue._model import State, WantedOccurrence
+from qobuz_downloader.torrent import (
+    ImportResult,
+    ImportedTrack,
+    TorrentComplete,
+    TorrentFile,
+    TorrentHandle,
+    TorrentState,
+    TorrentStatus,
 )
-from qobuz_downloader.engine._source import ByteResponse, ByteSource
-from qobuz_downloader.match import Matcher
 
 from quaver.app import MainScreen, QuaverApp
-from quaver.login import LoginScreen
+from quaver.player import NullPlayer, PlayerState
 from quaver.settings import Settings
 
-TRACK1 = Track(id="t1", title="Song One", artist="Artist", album="Album", track_number=1)
-TRACK2 = Track(id="t2", title="Song Two", artist="Artist", album="Album", track_number=2)
-TRACK3 = Track(id="t3", title="Lossy Only", artist="Artist", album="Album")
-TRACK4 = Track(id="t4", title="Song Four", artist="Artist", album="Album", track_number=4)
+TRACK1 = Track(
+    id="1",
+    title="Song One",
+    artist="Artist",
+    album="Album",
+    track_number=1,
+    platform="deezer",
+    native_id="1",
+)
+TRACK2 = Track(
+    id="2",
+    title="Song Two",
+    artist="Artist",
+    album="Album",
+    track_number=2,
+    platform="deezer",
+    native_id="2",
+)
 
 
-def _flac_bytes(size: int = 4096) -> bytes:
-    header = b"fLaC" + bytes([0x80, 0x00, 0x00, 0x22])
-    streaminfo = struct.pack(">HH", 4096, 4096) + b"\x00" * 6
-    packed = (44100 << 44) | (1 << 41) | (15 << 36) | 44100
-    streaminfo += packed.to_bytes(8, "big") + b"\x00" * 16
-    data = header + streaminfo
-    return data + b"\x00" * max(0, size - len(data))
+class SearchPlatform(FakePlatform):
+    """A FakePlatform plus the public search methods the search tab calls."""
+
+    def __init__(self, *args, search_tracks=None, search_albums=None, **kwargs):
+        super().__init__("deezer", *args, **kwargs)
+        self._search_tracks = search_tracks or []
+        self._search_albums = search_albums or []
+
+    def search_tracks(self, query: str, limit: int = 50) -> list[Track]:
+        self.calls.append(("search_tracks", query))
+        return list(self._search_tracks)[:limit]
+
+    def search_albums(self, query: str, limit: int = 25) -> list[Album]:
+        self.calls.append(("search_albums", query))
+        return list(self._search_albums)[:limit]
 
 
-class FakeQobuz:
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
-        self.stream_calls = 0
+class FakeIndexer:
+    def __init__(self, release: Release | None = None) -> None:
+        self.release = release
+        self.queries: list[str] = []
+        self.closed = False
 
-    def item(self, url: str) -> Album:
-        return Album(id="a1", title="Album", artist="Artist")
+    def search(self, query: str, *args, **kwargs) -> list[Release]:
+        self.queries.append(query)
+        return [] if self.release is None else [self.release]
 
-    def tracks(self, item) -> list[Track]:
-        return [TRACK1, TRACK2, TRACK3]
+    def caps(self) -> None:
+        pass
 
-    def qualities(self, track: Track) -> list[Quality]:
-        if track.id == "t3":
-            return [Quality.LOSSY]
-        return [Quality.LOSSY, Quality.CD, Quality.HIRES_96, Quality.HIRES_192]
-
-    def stream(self, track: Track, quality: Quality) -> Stream:
-        self.stream_calls += 1
-        return Stream(
-            url=f"https://cdn.test/{track.id}/{self.stream_calls}",
-            quality=quality,
-            sampling_rate=44.1,
-            bit_depth=16,
-        )
-
-    def search_tracks(self, query: str, limit: int) -> list[Track]:
-        return [TRACK1][:limit]
-
-    def search_albums(self, query: str, limit: int) -> list[Album]:
-        return [Album(id="a1", title="Album", artist="Artist", tracks_count=3)][:limit]
+    def close(self) -> None:
+        self.closed = True
 
 
-class FakeSource(ByteSource):
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
-
-    def stream(self, url: str, start: int) -> ByteResponse:
-        data = self._payload[start:]
-        return ByteResponse(
-            status=206 if start else 200, length=len(data), chunks=iter([data])
-        )
-
-
-class FakeMatcher(Matcher):
-    def match(self, url: str):
-        return Matched(
-            tracks=[TRACK4],
-            unmatched=[UnmatchedTrack(title="Ghost Track", artist="", reason="no candidate")],
-        )
-
-
-def make_app(root: Path, db_path: Path) -> QuaverApp:
-    settings = Settings(download_dir=str(root), lyrics=False, remember=False)
-    return QuaverApp(
-        settings=settings,
-        client=FakeQobuz(_flac_bytes()),
-        db_path=db_path,
-        base_source=FakeSource(_flac_bytes()),
-        lyrics=None,
-        matcher=FakeMatcher(),
+def release() -> Release:
+    return Release(
+        title="Artist - Album [FLAC 16-44]",
+        indexer="TestIndexer",
+        info_hash="a" * 40,
+        magnet_url="magnet:?xt=urn:btih:" + "a" * 40,
+        size=1024,
+        seeders=12,
+        peers=2,
+        categories=("3000",),
     )
 
 
-def db_states(db_path: Path) -> dict[str, str]:
-    db = sqlite3.connect(db_path)
-    try:
-        return {row[0]: row[1] for row in db.execute("SELECT id, status FROM tracks")}
-    finally:
-        db.close()
+def status(
+    info_hash: str,
+    *,
+    state: TorrentState = TorrentState.COMPLETE,
+    progress: float = 1.0,
+    speed: int = 0,
+    seeders: int = 12,
+) -> TorrentStatus:
+    return TorrentStatus(
+        info_hash=info_hash,
+        name="release",
+        state=state,
+        raw_state=state.value,
+        progress=progress,
+        bytes_done=int(progress * 1024),
+        bytes_total=1024,
+        download_speed=speed,
+        eta_seconds=0,
+        seeds=seeders,
+        leechers=0,
+        peers=2,
+        swarm_seeds=seeders,
+        swarm_leechers=0,
+        save_path=Path("/tmp"),
+        content_path=Path("/tmp/release"),
+    )
+
+
+class FakeClient:
+    def __init__(
+        self,
+        *,
+        sequence: list[tuple[TorrentState, float]] | None = None,
+        blocking: bool = False,
+        info_hash: str = "a" * 40,
+    ) -> None:
+        self.info_hash = info_hash
+        self.sequence = list(sequence or [(TorrentState.COMPLETE, 1.0)])
+        self.blocking = blocking
+        self.finish = False
+        self.pauses: list[str] = []
+        self.resumes: list[str] = []
+        self.added: list[object] = []
+        self.removed: list[str] = []
+        self.status_calls = 0
+
+    def add(self, source, **kwargs) -> TorrentHandle:
+        self.added.append(source)
+        return TorrentHandle(info_hash=self.info_hash, name="release")
+
+    def status(self, info_hash: str) -> TorrentStatus:
+        self.status_calls += 1
+        if self.blocking and not self.finish:
+            return status(
+                info_hash,
+                state=TorrentState.DOWNLOADING,
+                progress=0.5,
+                speed=1234,
+            )
+        if self.sequence:
+            state, progress = self.sequence.pop(0)
+            if state is not TorrentState.COMPLETE:
+                return status(
+                    info_hash, state=state, progress=progress, speed=1234
+                )
+        return status(info_hash)
+
+    def files(self, info_hash: str) -> list[TorrentFile]:
+        return [TorrentFile(name="one.flac", size=512, progress=1.0)]
+
+    def remove(self, info_hash: str, *, delete_files: bool = False) -> None:
+        self.removed.append(info_hash)
+
+    def pause(self, info_hash: str) -> None:
+        self.pauses.append(info_hash)
+
+    def resume(self, info_hash: str) -> None:
+        self.resumes.append(info_hash)
+
+    def wait(self, info_hash: str, **kwargs) -> TorrentComplete:
+        return TorrentComplete(
+            info_hash=info_hash,
+            content_path=Path("/tmp/release"),
+            save_path=Path("/tmp"),
+            name="release",
+        )
+
+    def version(self) -> str:
+        return "5.0.2"
+
+    def close(self) -> None:
+        pass
+
+
+class FakeImporter:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.calls: list[list[str]] = []
+
+    def import_torrent(self, complete, occurrences, **kwargs) -> ImportResult:
+        self.calls.append([occurrence.key for occurrence in occurrences])
+        imported: list[ImportedTrack] = []
+        for occurrence in occurrences:
+            path = self.root / f"{occurrence.key.replace(':', '_')}.flac"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"fLaC" + b"\x00" * 64)
+            imported.append(ImportedTrack(occurrence.key, path))
+        return ImportResult(imported=tuple(imported))
+
+
+class RecordingPlayer(NullPlayer):
+    def __init__(self) -> None:
+        self.state = PlayerState()
+        self.played: list[tuple[str, str]] = []
+
+    def play(self, source, label):
+        self.played.append((str(source), label))
+        self.state = PlayerState(loaded=True, paused=False, label=label)
+        self.state.duration = 30.0
+
+    def toggle(self):
+        if not self.state.loaded:
+            return None
+        self.state.paused = not self.state.paused
+        return self.state.paused
+
+    def stop(self):
+        self.state = PlayerState()
 
 
 async def wait_for(predicate, timeout: float = 10.0) -> None:
@@ -120,231 +233,328 @@ async def wait_for(predicate, timeout: float = 10.0) -> None:
     raise AssertionError("condition not met before timeout")
 
 
-def test_full_download_cycle(tmp_path, monkeypatch):
+def add_occurrences(db_path: Path, occurrences: list[WantedOccurrence]) -> None:
+    queue = SqliteQueue(db_path)
+    try:
+        queue.add_occurrences(occurrences)
+    finally:
+        queue.close()
+
+
+def occurrence(track: Track) -> WantedOccurrence:
+    return WantedOccurrence.direct(track)
+
+
+def make_platform() -> SearchPlatform:
+    return SearchPlatform(
+        tracks={"1": TRACK1, "2": TRACK2},
+        albums={"101": Album(id="101", title="Album", artist="Artist", tracks_count=2)},
+        album_tracks={"101": [TRACK1, TRACK2]},
+        search_tracks=[TRACK1],
+        search_albums=[
+            Album(id="101", title="Album", artist="Artist", tracks_count=2)
+        ],
+    )
+
+
+def test_app_starts_without_login_or_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
-    root = tmp_path / "music"
-    db_path = tmp_path / "queue.sqlite3"
-
-    async def scenario():
-        app = make_app(root, db_path)
-        async with app.run_test(size=(130, 40)) as pilot:
-            await pilot.pause()
-            assert isinstance(app.screen, MainScreen)
-            main = app.screen
-            assert isinstance(main, MainScreen)
-            assert main._queue_table is not None
-            assert main._queue_table.row_count == 0
-
-            # Queue an album URL: t1/t2 download, t3 fails (lossy only).
-            url_input = main.query_one("#url", Input)
-            url_input.value = "https://www.qobuz.com/us-en/album/artist/album/abc"
-            url_input.focus()
-            await pilot.press("enter")
-            await wait_for(lambda: main._queue_table.row_count == 3)
-            await wait_for(
-                lambda: db_states(db_path)
-                == {"t1": "COMPLETE", "t2": "COMPLETE", "t3": "FAILED"}
-            )
-            await wait_for(
-                lambda: main._state.get("t1") == "complete"
-                and main._state.get("t2") == "complete"
-                and main._state.get("t3") == "failed"
-            )
-            assert main._state == {"t1": "complete", "t2": "complete", "t3": "failed"}
-
-            track_file = root / "Artist" / "Album" / "01 - Song One.flac"
-            assert track_file.read_bytes().startswith(b"fLaC")
-
-            # Pause, then retry the failed track: it must sit in PENDING while paused.
-            main.action_toggle_pause()
-            assert main._worker is not None
-            assert main._worker.is_paused()
-            app.set_focus(None)
-            await pilot.press("r")
-            await wait_for(lambda: db_states(db_path).get("t3") == "PENDING")
-
-            # Resume: the retried track fails again (still lossy-only).
-            main.action_toggle_pause()
-            await wait_for(lambda: db_states(db_path).get("t3") == "FAILED")
-
-            # Queue a Spotify URL while paused: nothing may download.
-            main.action_toggle_pause()
-            assert main._worker.is_paused()
-            url_input.value = "https://open.spotify.com/playlist/xyz"
-            url_input.focus()
-            await pilot.press("enter")
-            await wait_for(lambda: main._queue_table.row_count == 4)
-            await asyncio.sleep(0.7)
-            assert db_states(db_path).get("t4") == "PENDING"
-
-            # Resume: t4 completes.
-            main.action_toggle_pause()
-            await wait_for(lambda: db_states(db_path).get("t4") == "COMPLETE")
-            assert (root / "Artist" / "Album" / "04 - Song Four.flac").exists()
-
-            # Search returns both a track and an album row.
-            search_input = main.query_one("#search", Input)
-            search_input.value = "artist"
-            search_input.focus()
-            await pilot.press("enter")
-            results = main.query_one("#results", DataTable)
-            await wait_for(lambda: results.row_count == 2)
-
-            # Selecting the track result is a no-op for the queue (already complete).
-            results.focus()
-            await pilot.press("enter")
-            await asyncio.sleep(0.5)
-            assert db_states(db_path)["t1"] == "COMPLETE"
-
-            # Quality switch reaches the worker.
-            main.query_one("#quality", Select).value = Quality.CD
-            await pilot.pause()
-            assert main._worker._preferred is Quality.CD
-
-            app.exit()
-
-    asyncio.run(scenario())
-
-
-def test_login_screen_flows(tmp_path, monkeypatch):
-    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
-    for var in (
-        "QOBUZ_USER_AUTH_TOKEN",
-        "QOBUZ_APP_ID",
-        "QOBUZ_APP_SECRET",
-        "QOBUZ_EMAIL",
-        "QOBUZ_PASSWORD",
-    ):
-        monkeypatch.delenv(var, raising=False)
-    settings = Settings(download_dir=str(tmp_path / "music"), remember=False)
+    settings = Settings(download_dir=str(tmp_path / "music"))
 
     async def scenario():
         app = QuaverApp(settings=settings)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause()
-            screen = app.screen
-            assert isinstance(screen, LoginScreen)
-
-            # RadioSet is focused at mount; Tab walks into the form.
-            assert screen.focused is not None
-            await pilot.press("tab")
-            assert screen.focused is not None
-
-            # Empty submission reports a local validation error, no network.
-            await pilot.click("#login")
-            error = screen.query_one("#error", Label)
-            await wait_for(lambda: bool(str(error.render())))
-            assert "email" in str(error.render())
-
-            # Selecting Auth token immediately focuses the first token field.
-            await pilot.click("#mode-token")
-            await pilot.pause()
-            assert screen.query_one("#mode-token", RadioButton).value
-            assert screen.query_one("#token-row").display
-            assert screen.focused is screen.query_one("#app-id", Input)
-
-            # Down arrow walks the revealed token fields in order.
-            await pilot.press("down")
-            assert screen.focused is screen.query_one("#app-secret", Input)
-            await pilot.press("down")
-            assert screen.focused is screen.query_one("#token", Input)
-            await pilot.press("down")
-            assert screen.focused is screen.query_one("#dir", Input)
-            await pilot.press("up")
-            assert screen.focused is screen.query_one("#token", Input)
-
-            app.exit()
-
-    asyncio.run(scenario())
-
-
-def test_build_cli_creds():
-    from quaver.cli import build_cli_creds
-
-    args = argparse.Namespace(
-        token="tok", app_id="aid", app_secret="sec", email=None, password=None
-    )
-    assert build_cli_creds(args) == {
-        "mode": "token",
-        "app_id": "aid",
-        "app_secret": "sec",
-        "token": "tok",
-    }
-    args = argparse.Namespace(
-        token=None, app_id=None, app_secret=None, email="e@x.io", password="pw"
-    )
-    assert build_cli_creds(args) == {
-        "mode": "email",
-        "email": "e@x.io",
-        "password": "pw",
-    }
-    args = argparse.Namespace(
-        token=None, app_id=None, app_secret=None, email=None, password=None
-    )
-    assert build_cli_creds(args) is None
-
-
-def test_cli_token_flags_skip_login(tmp_path, monkeypatch):
-    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
-    for var in (
-        "QOBUZ_USER_AUTH_TOKEN",
-        "QOBUZ_APP_ID",
-        "QOBUZ_APP_SECRET",
-        "QOBUZ_EMAIL",
-        "QOBUZ_PASSWORD",
-    ):
-        monkeypatch.delenv(var, raising=False)
-    settings = Settings(download_dir=str(tmp_path / "music"), remember=False)
-
-    async def scenario():
-        # from_token is client-side: no network, lands on the main screen.
-        app = QuaverApp(
-            settings=settings,
-            cli_creds={
-                "mode": "token",
-                "app_id": "aid",
-                "app_secret": "sec",
-                "token": "tok",
-            },
-        )
-        async with app.run_test(size=(130, 40)) as pilot:
+        async with app.run_test(size=(120, 35)) as pilot:
             await pilot.pause()
             assert isinstance(app.screen, MainScreen)
-            await pilot.pause()
+            assert app.screen._worker is None  # not configured yet
+            assert app.screen.query_one("#settings")
             app.exit()
 
     asyncio.run(scenario())
 
 
-def test_find_button_previews_without_queueing(tmp_path, monkeypatch):
-    """Find on a URL shows matches in Search tab but must not queue anything."""
+def test_url_preview_shows_item_grouping_and_release_before_queueing(
+    tmp_path, monkeypatch
+):
     monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
-    root = tmp_path / "music"
-    db_path = tmp_path / "queue.sqlite3"
-    app = make_app(root, db_path)
+    db = tmp_path / "q.sqlite3"
+    indexer = FakeIndexer(release())
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        indexer=indexer,
+        db_path=db,
+    )
 
     async def scenario():
-        async with app.run_test(size=(130, 45)) as pilot:
+        async with app.run_test(size=(140, 45)) as pilot:
             await pilot.pause()
             main = app.screen
-            url_input = main.query_one("#url", Input)
-            url_input.value = "https://open.spotify.com/track/6R5yT5bLnjn7Mbuo74rD35"
-            url_input.focus()
+            url = main.query_one("#url", Input)
+            url.value = "https://www.deezer.com/album/101"
+            url.focus()
             await pilot.click("#find")
-            results = main.query_one("#results", DataTable)
-            await wait_for(lambda: results.row_count > 0)
-            # nothing queued: db empty, queue table empty
-            assert db_states(db_path) == {}
+            table = main.query_one("#results", DataTable)
+            await wait_for(lambda: table.row_count >= 3)
+
+            kinds = {table.get_row_at(i)[0] for i in range(table.row_count)}
+            assert {"Item", "Acquisition", "Selected"} <= kinds
+            # Nothing was queued by the preview.
             assert main._queue_table.row_count == 0
-            # preview rows are tagged Match
-            row = results.get_row_at(0)
-            assert row[0] == "Match"
-            # Download button still queues
-            url_input.value = "https://open.spotify.com/track/6R5yT5bLnjn7Mbuo74rD35"
-            url_input.focus()
-            await pilot.click("#add")
-            await wait_for(lambda: main._queue_table.row_count == 1)
-            await wait_for(lambda: db_states(db_path).get("t4") is not None)
+            queue = SqliteQueue(db)
+            try:
+                assert queue.occurrences() == []
+            finally:
+                queue.close()
+
+            table.focus()
+            await pilot.press("enter")
+            await wait_for(lambda: main._queue_table.row_count == 3)
+            headers = [
+                key
+                for key in main._row_states
+                if key.startswith("acq:")
+            ]
+            occurrences = [
+                key for key in main._row_states if key.startswith("occ:")
+            ]
+            assert len(headers) == 1
+            assert len(occurrences) == 2
+            queue = SqliteQueue(db)
+            try:
+                assert len(queue.occurrences()) == 2
+                assert len(queue.acquisitions()) == 1
+            finally:
+                queue.close()
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_search_results_can_be_queued(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            search = main.query_one("#search", Input)
+            search.value = "artist"
+            search.focus()
+            await pilot.press("enter")
+            table = main.query_one("#results", DataTable)
+            await wait_for(lambda: table.row_count == 2)
+            assert [table.get_row_at(i)[0] for i in range(2)] == ["Track", "Album"]
+
+            table.focus()
+            await pilot.press("enter")
+            await wait_for(lambda: main._queue_table.row_count == 2)
+            queue = SqliteQueue(db)
+            try:
+                assert len(queue.occurrences()) == 1
+            finally:
+                queue.close()
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_worker_completes_imported_occurrences(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    add_occurrences(db, [occurrence(TRACK1)])
+    client = FakeClient(
+        sequence=[
+            (TorrentState.DOWNLOADING, 0.5),
+            (TorrentState.COMPLETE, 1.0),
+        ]
+    )
+    importer = FakeImporter(tmp_path / "library")
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        indexer=FakeIndexer(release()),
+        client=client,
+        importer=importer,
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            await wait_for(
+                lambda: main._row_states.get("occ:track:deezer:1") == "complete"
+            )
+            assert client.added
+            assert importer.calls
+            # The acquisition row is present and marked complete.
+            assert any(
+                state == "complete"
+                for key, state in main._row_states.items()
+                if key.startswith("acq:")
+            )
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_hold_pauses_and_resume_continues_the_torrent(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    add_occurrences(db, [occurrence(TRACK1)])
+    client = FakeClient(blocking=True)
+    importer = FakeImporter(tmp_path / "library")
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        indexer=FakeIndexer(release()),
+        client=client,
+        importer=importer,
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            await wait_for(lambda: client.status_calls > 0)
+            main._hold_occurrence("track:deezer:1")
+            await wait_for(lambda: bool(client.pauses))
+            assert main._row_states["occ:track:deezer:1"] == "held"
+            main._resume_occurrence("track:deezer:1")
+            await wait_for(lambda: bool(client.resumes))
+            client.finish = True
+            await wait_for(
+                lambda: main._row_states.get("occ:track:deezer:1") == "complete"
+            )
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_global_pause_stops_the_active_torrent(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    add_occurrences(db, [occurrence(TRACK1)])
+    client = FakeClient(blocking=True)
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        indexer=FakeIndexer(release()),
+        client=client,
+        importer=FakeImporter(tmp_path / "library"),
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            await wait_for(lambda: client.status_calls > 0)
+            main.action_toggle_pause()
+            await wait_for(lambda: bool(client.pauses))
+            main.action_toggle_pause()
+            await wait_for(lambda: bool(client.resumes))
+            client.finish = True
+            await wait_for(
+                lambda: main._row_states.get("occ:track:deezer:1") == "complete"
+            )
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_player_only_opens_imported_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    local = tmp_path / "library" / "track.flac"
+    local.parent.mkdir(parents=True)
+    local.write_bytes(b"fLaC" + b"\x00" * 64)
+    played = WantedOccurrence.direct(TRACK1)
+    played = replace(
+        played, status=State.COMPLETE, imported_path=str(local)
+    )
+    missing = WantedOccurrence.direct(TRACK2)
+    add_occurrences(db, [played, missing])
+    player = RecordingPlayer()
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        player=player,
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            main._play_occurrence(played.key)
+            assert len(player.played) == 1
+            assert player.played[0][0] == str(local)
+            main._play_occurrence(missing.key)
+            assert len(player.played) == 1
+            assert not hasattr(main, "_stream_url_for")
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_retry_failed_rows_moves_them_back_to_pending(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    queue = SqliteQueue(db)
+    try:
+        queue.add_occurrences([occurrence(TRACK1)])
+        queue.set_occurrence_status(
+            "track:deezer:1",
+            State.FAILED,
+            reason="no release found",
+        )
+    finally:
+        queue.close()
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            assert main._row_states["occ:track:deezer:1"] == "failed"
+            main.action_retry_failed()
+            await wait_for(
+                lambda: main._row_states.get("occ:track:deezer:1") == "pending"
+            )
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_quality_select_persists_the_ceiling(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    from quaver.settings import load
+
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        db_path=tmp_path / "q.sqlite3",
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            app.screen.query_one("#quality", Select).value = "cd"
+            await pilot.pause()
+            assert load().quality == "cd"
             app.exit()
 
     asyncio.run(scenario())

@@ -19,6 +19,7 @@ from qobuz_downloader.intake._model import (
     IntakeItem,
     IntakeResult,
 )
+from qobuz_downloader.intake._occurrences import occurrences_for
 from qobuz_downloader.intake._protocol import MetadataPlatform
 from qobuz_downloader.intake._registry import (
     REGISTRY,
@@ -50,6 +51,7 @@ __all__ = [
     "Route",
     "collect",
     "is_short_url",
+    "occurrences_for",
     "parse_url",
     "platform_for_host",
     "register",

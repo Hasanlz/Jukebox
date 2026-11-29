@@ -1,22 +1,58 @@
+"""Persistent Quaver settings.
+
+The TUI is a torrent front end now, so the settings hold *service* endpoints
+(Torznab and qBittorrent) and local library preferences.  There are no Qobuz
+credentials any more.  A settings file written by an older release still
+loads: unknown keys (``email``, ``password``, ``token``, ``app_id``,
+``app_secret``, ``remember``) are ignored, and missing new keys take their
+defaults.
+
+The file can contain an indexer API key and a qBittorrent password, so it is
+written with mode ``0600``.
+"""
+
+from __future__ import annotations
+
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+
+DEFAULT_INDEXER_CATEGORIES = "3000,3010,3040"
+DEFAULT_METADATA_PLATFORM = "deezer"
+QUALITY_VALUES = ("cd", "hires96", "hires")
+PLATFORM_VALUES = ("deezer", "qobuz", "tidal")
 
 
 @dataclass(slots=True)
 class Settings:
+    # -- library -------------------------------------------------------
     download_dir: str = str(Path.home() / "Music" / "Qobuz")
     quality: str = "hires"  # cd | hires96 | hires
     dir_template: str = "{artist}/{album}"
     file_template: str = "{tracknumber} - {title}"
     lyrics: bool = True
-    remember: bool = True
-    email: str = ""
-    password: str = ""
-    token: str = ""
-    app_id: str = ""
-    app_secret: str = ""
+    min_seeders: int = 1
+    keep_torrents: bool = False
+    allow_lossy: bool = False
+    allow_better: bool = False
+
+    # -- search --------------------------------------------------------
+    metadata_platform: str = DEFAULT_METADATA_PLATFORM
+
+    # -- Torznab indexer ----------------------------------------------
+    indexer_url: str = ""
+    indexer_api_key: str = ""
+    indexer_categories: str = DEFAULT_INDEXER_CATEGORIES
+    indexer_timeout: float = 30.0
+
+    # -- qBittorrent ---------------------------------------------------
+    qbittorrent_url: str = ""
+    qbittorrent_username: str = ""
+    qbittorrent_password: str = ""
+    qbittorrent_api_key: str = ""
+    qbittorrent_category: str = ""
+    qbittorrent_save_path: str = ""
 
 
 def _path() -> Path:
@@ -26,7 +62,6 @@ def _path() -> Path:
 def config_dir() -> Path:
     base = os.environ.get("QUAVER_CONFIG_DIR")
     return Path(base) if base else Path.home() / ".config" / "quaver"
-
 
 
 def _migrate_legacy(target: Path) -> None:
@@ -44,8 +79,30 @@ def _migrate_legacy(target: Path) -> None:
             pass
 
 
-def load() -> Settings:
-    path = _path()
+def _coerce(default: object, value: object) -> object | None:
+    """Keep a stored value only when it fits the field's type.
+
+    JSON booleans are instances of ``int``, so the numeric branch excludes
+    them explicitly.  A value of the wrong type is ignored rather than
+    crashing a launch.
+    """
+    if isinstance(default, bool):
+        return value if isinstance(value, bool) else None
+    if isinstance(default, int) and not isinstance(default, bool):
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+    if isinstance(default, float):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        return None
+    if isinstance(default, str):
+        return value if isinstance(value, str) else None
+    return value if isinstance(value, type(default)) else None
+
+
+def load(path: Path | None = None) -> Settings:
+    path = path or _path()
     if not path.exists():
         _migrate_legacy(path)
     if not path.exists():
@@ -54,19 +111,41 @@ def load() -> Settings:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         return Settings()
+    if not isinstance(data, dict):
+        return Settings()
     settings = Settings()
-    for key, value in data.items():
-        if hasattr(settings, key) and isinstance(value, type(getattr(settings, key))):
-            setattr(settings, key, value)
+    for item in fields(settings):
+        if item.name not in data:
+            continue
+        coerced = _coerce(getattr(settings, item.name), data[item.name])
+        if coerced is not None:
+            setattr(settings, item.name, coerced)
+    if settings.quality not in QUALITY_VALUES:
+        settings.quality = "hires"
+    if settings.metadata_platform not in PLATFORM_VALUES:
+        settings.metadata_platform = DEFAULT_METADATA_PLATFORM
     return settings
 
 
-def save(settings: Settings) -> None:
-    path = _path()
+def save(settings: Settings, path: Path | None = None) -> None:
+    path = path or _path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = asdict(settings)
-    if not settings.remember:
-        for key in ("email", "password", "token", "app_id", "app_secret"):
-            payload[key] = ""
-    path.write_text(json.dumps(payload, indent=2))
-    path.chmod(0o600)
+    path.write_text(json.dumps(asdict(settings), indent=2))
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def indexer_categories(settings: Settings) -> tuple[str, ...]:
+    """Parse the comma-separated category field, falling back to the default."""
+    parts = tuple(
+        part.strip() for part in settings.indexer_categories.split(",") if part.strip()
+    )
+    if not parts:
+        return tuple(
+            part.strip()
+            for part in DEFAULT_INDEXER_CATEGORIES.split(",")
+            if part.strip()
+        )
+    return parts

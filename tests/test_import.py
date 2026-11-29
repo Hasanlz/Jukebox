@@ -25,6 +25,7 @@ from qobuz_downloader.lyrics import LyricsSource
 from qobuz_downloader.naming import Naming
 from qobuz_downloader.queue._model import WantedOccurrence
 from qobuz_downloader.torrent._import import (
+    ImportCancelled,
     ImportOptions,
     ImportStatus,
     LibraryImporter,
@@ -787,3 +788,33 @@ def test_unsafe_torrent_file_list_entry_is_rejected(tmp_path):
     assert any("unsafe torrent file" in error for error in report.errors)
     assert report.tracks[0].status is ImportStatus.IMPORTED
     assert report.tracks[0].path.name.endswith("01 - Song.flac")
+
+
+# ---------------------------------------------------------------------------
+# User-requested cancellation between files
+# ---------------------------------------------------------------------------
+
+
+def test_cancel_between_files_keeps_already_imported_files(tmp_path):
+    source = tmp_path / "torrent"
+    first = make_track(1, title="First")
+    second = make_track(2, title="Second")
+    write_flac(source / "01 - First.flac", first)
+    write_flac(source / "02 - Second.flac", second)
+
+    calls = {"n": 0}
+
+    def cancel() -> bool:
+        calls["n"] += 1
+        # False for the first file's check, True before the second file.
+        return calls["n"] > 1
+
+    importer = make_importer(tmp_path, cancel=cancel)
+    with pytest.raises(ImportCancelled):
+        importer.import_completed(source, occurrences=wanted(first, second))
+
+    library = tmp_path / "library"
+    files = list(library.rglob("*.flac"))
+    assert len(files) == 1
+    assert files[0].name.endswith("01 - First.flac")
+    assert calls["n"] >= 2
