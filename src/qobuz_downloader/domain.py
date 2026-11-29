@@ -2,6 +2,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
+from typing import Any
 
 
 class Quality(IntEnum):
@@ -25,6 +26,16 @@ class Track:
     # a compilation or soundtrack cut, whose credit names the collection
     # rather than the performer.
     album_artist: str | None = None
+    # Provenance for the torrent intake: which metadata platform produced the
+    # track and its native identifier there. Both stay optional so the old
+    # streaming path keeps constructing tracks unchanged.
+    platform: str | None = None
+    native_id: str | None = None
+    # Fields the torrent matcher needs beyond what streaming ever used.
+    year: int | None = None
+    disc_number: int | None = None
+    isrc: str | None = None
+    cover_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,21 +44,62 @@ class Album:
     title: str
     artist: str
     tracks_count: int | None = None
+    year: int | None = None
+    album_artist: str | None = None
+    release_type: str | None = None
+    cover_url: str | None = None
+    platform: str | None = None
+    native_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Artist:
     id: str
     name: str
+    platform: str | None = None
+    native_id: str | None = None
+    url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Playlist:
     id: str
     title: str
+    platform: str | None = None
+    native_id: str | None = None
+    url: str | None = None
+    track_count: int | None = None
 
 
 type Item = Track | Album | Artist | Playlist
+
+
+@dataclass(frozen=True, slots=True)
+class Release:
+    """One torrent candidate returned by a Torznab indexer.
+
+    Quality is the pre-download classification from the release name; the
+    importer may later find the bytes disagree and classify by the actual
+    audio. ``parsed`` carries whatever the release-name parser extracted
+    (edition, media, bit depth, ...) without coupling this value object to
+    the parser module.
+    """
+
+    title: str
+    indexer: str | None = None
+    guid: str | None = None
+    info_hash: str | None = None
+    magnet_url: str | None = None
+    torrent_url: str | None = None
+    size: int | None = None
+    seeders: int | None = None
+    peers: int | None = None
+    categories: tuple[str, ...] = ()
+    publish_date: str | None = None
+    quality: Quality | None = None
+    parsed: dict[str, Any] = field(default_factory=dict)
+    # The untouched tracker-provided title, when the parsed title differs.
+    raw_title: str | None = None
 
 
 def renumber(
@@ -71,6 +123,13 @@ def renumber(
             duration_seconds=track.duration_seconds,
             collection=collection or track.collection,
             track_total=total,
+            album_artist=track.album_artist,
+            platform=track.platform,
+            native_id=track.native_id,
+            year=track.year,
+            disc_number=track.disc_number,
+            isrc=track.isrc,
+            cover_url=track.cover_url,
         )
         for position, track in enumerate(tracks, start=1)
     ]
