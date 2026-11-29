@@ -19,8 +19,8 @@ from mutagen.mp3 import MP3
 
 import qobuz_downloader.torrent._import as importer_module
 from qobuz_downloader.domain import Quality, Track
-from qobuz_downloader.engine import _tags
-from qobuz_downloader.engine._source import ByteResponse, ByteSource
+from qobuz_downloader import tags
+from qobuz_downloader.bytesource import ByteResponse, ByteSource
 from qobuz_downloader.lyrics import LyricsSource
 from qobuz_downloader.naming import Naming
 from qobuz_downloader.queue._model import WantedOccurrence
@@ -79,7 +79,7 @@ def write_flac(path: Path, track: Track | None = None, **kwargs) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(flac_bytes(**kwargs))
     if track is not None:
-        _tags.apply(path, track, None, NullSource(), audio_format=".flac")
+        tags.apply(path, track, None, NullSource(), audio_format=".flac")
     return path
 
 
@@ -87,7 +87,7 @@ def write_mp3(path: Path, track: Track | None = None, **kwargs) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(mp3_bytes(**kwargs))
     if track is not None:
-        _tags.apply(path, track, None, NullSource(), audio_format=".mp3")
+        tags.apply(path, track, None, NullSource(), audio_format=".mp3")
     return path
 
 

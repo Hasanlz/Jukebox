@@ -41,9 +41,9 @@ from mutagen import MutagenError
 from mutagen.flac import FLAC
 from mutagen.mp3 import MP3
 
+from qobuz_downloader import tags
+from qobuz_downloader.bytesource import ByteSource, HttpByteSource
 from qobuz_downloader.domain import Quality, Track
-from qobuz_downloader.engine import _tags
-from qobuz_downloader.engine._source import ByteSource, HttpByteSource
 from qobuz_downloader.lyrics import LyricsSource
 from qobuz_downloader.naming import Naming
 from qobuz_downloader.queue._model import WantedOccurrence
@@ -1571,7 +1571,7 @@ class LibraryImporter:
                 raise OSError("copy was incomplete")
             _probe(partial)
             try:
-                _tags.apply(
+                tags.apply(
                     partial,
                     track,
                     track.cover_url,

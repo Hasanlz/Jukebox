@@ -1,13 +1,12 @@
-from qobuz_downloader.qobuz._interface import Qobuz
+"""Metadata-only Qobuz adapter.
+
+The package exposes the public catalogue reader used by URL intake.  No
+login, subscription, stream or account credential lives here.
+"""
+
 from qobuz_downloader.qobuz._metadata import (
     QobuzMetadata,
     QobuzMetadataError,
 )
-from qobuz_downloader.qobuz.live import LiveQobuz
 
-__all__ = [
-    "LiveQobuz",
-    "Qobuz",
-    "QobuzMetadata",
-    "QobuzMetadataError",
-]
+__all__ = ["QobuzMetadata", "QobuzMetadataError"]

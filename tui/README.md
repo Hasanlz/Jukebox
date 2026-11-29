@@ -44,7 +44,12 @@ quaver
 
 Configure the services from **Settings** (`,`).  The values persist in
 `~/.config/quaver/settings.json` (mode `0600` because it stores an indexer key
-and a qBittorrent password).
+and a qBittorrent password).  The screen ends with **Test indexer** and
+**Test qBittorrent** probes; there is no music-platform sign-in.
+
+The CLI is installed as both `music-downloader` and the compatible
+`qobuz-downloader` command.  `.rar`/`.7z` releases additionally need the
+`archives` extra and a system extractor (see the main README).
 
 ## Requirements
 
@@ -77,8 +82,8 @@ For playback install `mpv` (preferred) or `ffmpeg`/`ffplay`:
 
 - `src/quaver/app.py` — Textual app, main screen (queue/search/log tabs),
   preview, player bar and settings hand-off.
-- `src/quaver/login.py` — the service-settings modal (repurposed from the old
-  login screen) and the two connection probes.
+- `src/quaver/login.py` — the service-settings modal (filename kept for
+  compatibility with the old login screen) and the two connection probes.
 - `src/quaver/worker.py` — `AcquisitionWorker`: drains queue v2 through
   `AcquisitionRunner`, forwards `ProgressEvent`s, and owns the pause/hold/stop
   control seam.

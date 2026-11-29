@@ -1,6 +1,6 @@
 # 15 — Docs, ADR, and streaming decommission
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/18
 Type: task
 Blocked by: 13, 14

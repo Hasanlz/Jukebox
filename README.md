@@ -1,239 +1,257 @@
-# qobuz-downloader
+# qobuz-downloader → music-downloader
 
-Saves lossless audio files (FLAC) from a Qobuz (or Tidal) subscription to your local disk. Accepts Qobuz, Spotify, Tidal, and Deezer URLs — Spotify links are matched against the catalogs automatically, the other three download directly. Tracks download from the highest quality available on whichever platforms you have credentials for (by default `--source best`; with only Qobuz credentials, only Qobuz is ever used).
+Paste a music URL from **Spotify, Qobuz, Deezer or Tidal** — a track, album,
+artist or playlist — and this tool reads its **metadata only**, finds a
+matching release on a torrent indexer, downloads it with qBittorrent, and
+imports verified audio into your local library with your naming, tags and
+lyrics.
+
+- **No music subscription, login, token or ARL is required.** The four
+  platforms are metadata sources, never download sources.
+- **Torrents only.** Streaming, stream-ripping and DRM removal are gone.
+- The command is installed as both `music-downloader` (new name) and
+  `qobuz-downloader` (kept for compatibility). The Python package and repo
+  slug are unchanged.
 
 ## Requirements
 
 - Python 3.12+
-- An active **Qobuz subscription** (free accounts cannot download; Studio tier recommended for Hi-Res)
-- Optional: a **Tidal account** — for tracks missing from Qobuz and for [Tidal upgrades](#tidal-upgrades)
-- Optional: a **Deezer account** — third fallback catalog (FLAC 16/44.1)
+- A reachable **qBittorrent 4.6+ Web UI** with credentials (or an API key)
+- A **Torznab endpoint** from **Prowlarr** or **Jackett**, with its API key
+- Optional: Spotify client credentials (`SPOTIFY_CLIENT_ID` /
+  `SPOTIFY_CLIENT_SECRET`) for full track objects and artist discographies;
+  the public embed path works without them
+- Optional, for `.rar`/`.7z` releases: the `archives` extra and a system
+  extraction tool (see [Archives](#archives))
+
+There is **no Qobuz, Tidal or Deezer subscription requirement**.
 
 ## Install
 
 ```bash
 git clone https://github.com/Hasanlz/qobuz-downloader.git
 cd qobuz-downloader
-pip install -e ".[big-playlists]"
+pip install -e .
 ```
 
-The `big-playlists` extra adds support for Spotify playlists over 100 tracks (tested with 1000+). Without it, playlist matching falls back to the embed page, which caps at 100 tracks.
-
-## Credentials
-
-Set environment variables before running.
-
-**Preferred — token auth (no stored password):**
+With archive support:
 
 ```bash
-export QOBUZ_USER_AUTH_TOKEN="..."   # user auth token
-export QOBUZ_APP_ID="..."            # 9-digit app id
-export QOBUZ_APP_SECRET="..."        # 32-char app secret
+pip install -e ".[archives]"
 ```
 
-**Alternative — email/password** (app id and secret are scraped automatically):
+For development and the test suite:
 
 ```bash
-export QOBUZ_EMAIL="you@example.com"
-export QOBUZ_PASSWORD="..."
+pip install -e ".[dev]"
+python -m pytest tests tui/tests
 ```
 
-No Spotify credentials are needed — metadata comes from public embed pages / Spotify's public partner API. Tidal and Deezer are optional additions: each becomes a download source only once you have credentials for it (Tidal: run once with `--tidal` for the browser device login; Deezer: set `DEEZER_ARL`). A Qobuz URL downloads from Qobuz; a Tidal or Deezer URL downloads from that platform (with its credentials).
+## Configure
+
+Set the services as environment variables (flags can override them):
+
+| Variable | Meaning |
+|---|---|
+| `TORRENT_INDEXER_URL` | Torznab endpoint, e.g. `http://prowlarr:9696/1/api` |
+| `TORRENT_INDEXER_API_KEY` | Torznab API key |
+| `TORRENT_INDEXER_CATEGORIES` | Comma-separated categories (default `3000,3010,3040`) |
+| `TORRENT_INDEXER_TIMEOUT` | Request timeout in seconds (default `30`) |
+| `QBITTORRENT_URL` | qBittorrent Web UI URL, e.g. `http://qbit:8080` |
+| `QBITTORRENT_USERNAME` | qBittorrent username |
+| `QBITTORRENT_PASSWORD` | qBittorrent password |
+| `QBITTORRENT_API_KEY` | Alternative to username/password |
+| `QBITTORRENT_CATEGORY` | Optional qBittorrent category |
+| `QBITTORRENT_SAVE_PATH` | Optional torrent download root |
+| `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Optional Spotify metadata enrichment |
+
+Prowlarr's per-indexer Torznab URL and Jackett's all-indexers Torznab URL both
+work. Nothing reads `QOBUZ_EMAIL`, `QOBUZ_PASSWORD`,
+`QOBUZ_USER_AUTH_TOKEN`, `DEEZER_ARL` or any other music-platform credential.
 
 ## Usage
 
 ```bash
-qobuz-downloader URL [URL ...] [options]
+music-downloader URL [URL ...] [options]
+# qobuz-downloader URL ... is the same command
 ```
 
-### URL types
+URLs from all four platforms can be mixed in one command. Omit all URLs to
+resume the persisted queue.
 
-| Input | Behavior |
-|---|---|
-| `https://open.qobuz.com/track/25273041` | downloads the track |
-| `https://play.qobuz.com/album/0060254746222` | downloads every track on the album |
-| `https://www.qobuz.com/us-en/interpreter/amy-winehouse/5045` | downloads the artist's albums |
-| `https://open.spotify.com/track/...` | finds the track on Qobuz, downloads it |
-| `https://open.spotify.com/album/...` | matches the album, downloads it |
-| `https://open.spotify.com/playlist/...` | matches and downloads track by track |
-| `https://tidal.com/track/...` \| `/album/...` \| `/playlist/...` | downloads from Tidal directly (needs the Tidal login) |
-| `https://www.deezer.com/track/...` \| `/album/...` \| `/playlist/...` | downloads from Deezer directly (needs `DEEZER_ARL`) |
+### All 16 URL shapes
 
-URLs from all four platforms can be mixed in one command.
+Track, album, artist and playlist URLs are accepted for every platform.
+Share/short links and locale-prefixed paths are resolved first.
+
+| Platform | Track | Album | Artist | Playlist |
+|---|---|---|---|---|
+| Spotify | `https://open.spotify.com/track/<id>` | `https://open.spotify.com/album/<id>` | `https://open.spotify.com/artist/<id>` | `https://open.spotify.com/playlist/<id>` |
+| Qobuz | `https://open.qobuz.com/track/<id>` | `https://play.qobuz.com/album/<id>` | `https://www.qobuz.com/us-en/interpreter/<slug>/<id>` | `https://play.qobuz.com/playlist/<id>` |
+| Deezer | `https://www.deezer.com/track/<id>` | `https://www.deezer.com/album/<id>` | `https://www.deezer.com/artist/<id>` | `https://www.deezer.com/playlist/<id>` |
+| Tidal | `https://tidal.com/track/<id>` | `https://tidal.com/album/<id>` | `https://tidal.com/artist/<id>` | `https://tidal.com/playlist/<id>` |
 
 ### Examples
 
-Download an album at the best available quality (files land in `./Album Name/`):
-
 ```bash
-qobuz-downloader https://play.qobuz.com/album/0060254746222 --dir ~/Music
-```
+# An album
+music-downloader https://play.qobuz.com/album/0060254746222 --dir ~/Music
 
-Download a 1000-track Spotify playlist (files land in `./Playlist Name/`, numbered by playlist position):
+# A playlist, in playlist order
+music-downloader https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --dir ~/Music
 
-```bash
-qobuz-downloader https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --dir ~/Music
-```
+# A single track
+music-downloader https://open.qobuz.com/track/25273041 --dir ~/Music
 
-Download a single track (goes straight into `--dir`, no subdirectory):
+# Preview what would be selected; no torrent is added and no file is written
+music-downloader https://tidal.com/album/180042924 --dry-run
 
-```bash
-qobuz-downloader https://open.qobuz.com/track/25273041 --dir ~/Music
-```
-
-Test the waters first — the whole playlist is matched and queued, but only the first 3 tracks are downloaded:
-
-```bash
-qobuz-downloader https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --limit 3 --dir ~/Music
-```
-
-Every re-run of the same command downloads the next batch; omit `--limit` to download everything still queued.
-
-Force CD quality (16-bit/44.1 kHz) to save bandwidth:
-
-```bash
-qobuz-downloader https://play.qobuz.com/album/0060254746222 --quality cd
-```
-
-Custom file layout:
-
-```bash
-qobuz-downloader URL --dir-template "{artist}/{album}" --file-template "{tracknumber}. {title}"
+# Resume the queue without re-reading any URLs
+music-downloader --dir ~/Music
 ```
 
 ### Options
 
 | Flag | Default | Description |
 |---|---|---|
-| `--dir` | `.` | download directory (also where the queue database lives) |
-| `--quality` | `hires` | preferred quality ceiling: `cd`, `hires96`, `hires` |
-| `--dir-template` | *dynamic* | directory layout; placeholders: `{artist}`, `{album}`, `{collection}`, `{title}`, `{tracknumber}`. Empty by default: albums get a directory named after the album, playlists after the playlist, single tracks go straight into `--dir` |
-| `--file-template` | `{tracknumber}. {title} - {artist}` | filename pattern; must not contain path separators. For playlists the number is the position in the playlist, for albums the position on the album. Numbers are zero-padded to the collection's size: a 200-track playlist numbers `001`–`200`, a 20-track album `01`–`20` |
-| `--limit` | none | download at most this many tracks this run; everything is still matched and queued, and re-running continues with the rest |
-| `--db` | `<dir>/.queue.sqlite3` | queue database location |
-| `--no-lyrics` | off | skip saving `.lrc` lyric files |
-| `--tidal` | off | after downloading from Qobuz, replace the file with a Tidal copy when Tidal has strictly higher quality — see [Tidal upgrades](#tidal-upgrades) |
-| `--source` | `best` | which catalog to match and download from: `qobuz`, `tidal`, `deezer`, or `best` (search every platform you have credentials for, keep the highest-quality copy). With a single choice, tracks it doesn't carry still fall back to the other credentialed platforms |
-| `--allow-lossy` | off | when no lossless copy exists anywhere, download MP3 instead of leaving the track unmatched |
+| `--dir` | `.` | Library directory; the queue database lives here too |
+| `--db` | `<dir>/.queue.sqlite3` | Queue database path |
+| `--dir-template` | *dynamic* | Directory layout: `{artist}`, `{album}`, `{collection}`, `{title}`, `{tracknumber}`, `{disc}`, `{year}`. Empty means album/playlist name, and a single track goes straight into `--dir` |
+| `--file-template` | `{tracknumber}. {title} - {artist}` | Filename pattern; must not contain path separators |
+| `--quality` | `hires` | Quality **ceiling**: `cd`, `hires96` or `hires` |
+| `--allow-lossy` | off | Permit an MP3 release when no lossless release exists |
+| `--allow-better` | off | Permit a release above the ceiling; the completion line says so |
+| `--min-seeders` | `1` | Reject releases with fewer seeders |
+| `--limit` | none | Download at most this many tracks this run; the rest stay queued |
+| `--max-parallel` | `1` | Acquisitions to run at once |
+| `--keep-torrents` | off | Leave completed torrents seeding after import; default removes them with their data |
+| `--dry-run` | off | Resolve metadata, search, and print the selected release and every rejection reason. Adds no torrent, writes no file, needs no qBittorrent |
+| `--no-lyrics` | off | Do not save `.lrc` lyric files |
+| `--verbose` | off | Print rejected candidates and debug logging to stderr |
 
-*Omit all URLs to resume whatever is pending in the queue database.*
+Service overrides: `--indexer-url`, `--indexer-api-key`,
+`--indexer-categories`, `--indexer-timeout`, `--qbittorrent-url`,
+`--qbittorrent-username`, `--qbittorrent-password`,
+`--qbittorrent-api-key`, `--qbittorrent-category`,
+`--qbittorrent-save-path`.
 
-### Sources
+## Quality policy
 
-Downloads come from one of the supported platforms — Spotify is **not** one of them (it serves no downloadable audio; it is a metadata source the matcher runs against). **A platform joins the search and download only when you have working credentials for it** — so with just a Qobuz subscription, everything is downloaded from Qobuz and nothing else, and a track that exists only on Tidal or Deezer is reported unmatched (the run's final note tells you which platforms lack credentials):
+`--quality` is a **ceiling** on this ladder:
 
-| Platform | Matching | Audio | Credentials |
-|---|---|---|---|
-| Qobuz | search API | FLAC up to 24-bit/192 kHz | Qobuz subscription (required) |
-| Tidal | search API (partner token — no login needed) | FLAC up to 24-bit/192 kHz (HiRes needs a paid tier) | one-time device login, needed for streaming |
-| Deezer | public search (no auth) | FLAC 16/44.1 + MP3 320 | `DEEZER_ARL` cookie, needed for streaming |
-
-- `--source best` (default) — search every **credentialed** platform, download the highest-quality copy (ties go to the better match, then to Qobuz)
-- `--source qobuz` / `--source tidal` / `--source deezer` — that catalog first; the other credentialed platforms fall back so a track it doesn't carry is still downloaded from somewhere
-- `--tidal` — triggers the one-time Tidal browser login, cached in `~/.cache/qobuz-downloader/tidal.json`; after that Tidal participates in `best` automatically
-- Cross-platform matches are visible in the progress output: `done: Artist - Title (16/44.1, from tidal)`
-- Lossy (MP3) is never downloaded unless `--allow-lossy` is passed and no lossless copy exists anywhere
-- Deezer downloads cannot resume mid-file (its stream is chunk-encrypted); an interrupted Deezer download restarts cleanly
-
-Deezer ARL setup: in a logged-in browser, open the `arl` cookie at `deezer.com` and export its value:
-
-```bash
-export DEEZER_ARL="..."
+```
+LOSSY < CD < HIRES_96 < HIRES_192
 ```
 
-### Progress output
+A release is classified from its torrent name before download, then from the
+actual audio after download:
 
-Everything goes to the terminal: summary lines on stdout, progress and warnings on stderr. While matching a playlist you see each track as it is processed (`[7] Artist - Title` and what it matched to); downloads print `done:`/`failed:` per track. Pass `--verbose` for details — every API page fetch and download retry.
+| Audio | Tier |
+|---|---|
+| MP3 320 (or lower MP3) | `LOSSY` |
+| FLAC 16-bit, sample rate ≤ 48 kHz | `CD` |
+| FLAC >16-bit, sample rate ≤ 96 kHz | `HIRES_96` |
+| FLAC >16-bit, sample rate > 96 kHz | `HIRES_192` |
+| unknown / mislabeled | probed after download; the actual tier wins |
+
+1. Lossless is the default. `LOSSY` releases are considered only with
+   `--allow-lossy`.
+2. A release above the ceiling is never chosen by default. If only
+   higher-quality releases exist, the item is reported as
+   `only above quality ceiling (needs --allow-better)`.
+3. `--allow-better` permits exceeding the ceiling, and the completion line
+   states it.
+4. Within the ceiling, the selection prefers the highest tier, then the best
+   match, then the healthiest torrent, then the smaller payload, then a stable
+   hash tie-break.
+5. A download whose **actual** bit depth/sample rate differs from its parsed
+   title is classified by the actual audio. A release that violates the
+   ceiling after download is rejected and the next candidate is tried.
+6. There is **no transcoding**: Hi-Res is never turned into CD to satisfy a
+   cap.
+
+## Queue, resume and retries
+
+State lives in `.queue.sqlite3` inside `--dir`:
+
+- Re-running the same URL **skips completed acquisitions** and resumes an
+  active torrent by its info hash; it does not re-add it.
+- Running with **no URLs** drains pending/failed acquisitions from the queue.
+- A failed torrent does not fail the acquisition while another candidate
+  remains.
+- Five consecutive hard failures stop the run (circuit breaker) and leave the
+  queue intact.
+- `--limit` defers the remaining tracks; a later run continues with them.
+
+### Migrating an existing queue database
+
+An existing `.queue.sqlite3` is upgraded in place on first use:
+
+- The old database is first copied to a timestamped `.bak` file.
+- `COMPLETE` rows are preserved.
+- Old pending/failed rows become track-level acquisitions. Bare ids are
+  Qobuz ids; `tidal:`/`deezer:` prefixes keep their platform.
+- Old rows may need one metadata refresh on first retry. They are never
+  deleted.
+
+## Dry run
+
+`--dry-run` performs intake, grouping, Torznab search and selection, then
+prints `selected:` or `unmatched:` with the reason for each wanted track. It
+does not contact qBittorrent, add a torrent, or write library files. It is the
+quickest way to check a new indexer or a difficult URL.
+
+## Archives
+
+- `.zip` is handled by the standard library.
+- `.rar` and `.7z` need the optional extra:
+  `pip install -e ".[archives]"`. If the Python package cannot decode the
+  archive, a system `unrar`, `7z`/`7za`/`7zz` or `bsdtar` is used.
+- If no extractor is available the item is reported as
+  `unsupported archive`; it is never silently skipped.
+- Extraction is path-traversal-safe and size-capped. Absolute paths, `..`
+  segments, symlinks and device files are refused, and archive bombs are
+  rejected.
 
 ## Lyrics
 
-By default every downloaded track also gets a synced **`.lrc`** sidecar file next to the audio — `01 - Rehab.flac` gets `01 - Rehab.lrc` — sourced from [LRCLIB](https://lrclib.net) (free, no account), with [NetEase Cloud Music](https://music.163.com) as a fallback for tracks LRCLIB doesn't carry. Lyrics lookup never blocks a download: if no synced lyrics exist for a track, only the audio is saved. Use `--no-lyrics` to disable.
-
-## Quality: what you get
-
-You always get the **best audio the track actually offers**, never more, never less:
-
-- The tool requests Hi-Res by default (24-bit, up to 192 kHz)
-- If the track's master is lower (e.g. 24-bit/44.1 kHz) you get that, and the output says so:
-  `done: The Weeknd - Blinding Lights (24/44.1, fell back from hires_192)`
-- Pure lossless FLAC only — MP3 is never downloaded (use `--quality cd` as a bandwidth cap)
-
-## Tidal upgrades
-
-The two catalogs don't always carry the same master. Pass `--tidal` and after each Qobuz download the tool checks Tidal for the same track and, if Tidal's copy is strictly higher quality, downloads it and replaces the Qobuz file in place (the `.lrc` sidecar stays):
-
-```bash
-qobuz-downloader URL --tidal --dir ~/Music
-```
-
-The check is deliberately narrow — [research](docs/research/2026-09-09-tidal-quality-comparison.md) against a real 1000-track playlist found upgrades **only** happen when Qobuz delivered 24-bit at 44.1 or 48 kHz (60% of those had HiRes FLAC on Tidal); for 16/44.1 and 24-bit >48 kHz results the check is skipped entirely. The Tidal stream's real bit depth/sample rate is read back from the downloaded FLAC, and the Qobuz file is kept unless the Tidal copy is genuinely better — so a HiFi (non-Plus) subscription can never make things worse.
-
-Requirements and flow:
-
-- A Tidal account with HiRes FLAC access (HiFi Plus tier); without one, `--tidal` simply never replaces anything
-- First use (or expired token) prints a `link.tidal.com/XXXXX` URL — open it in a browser, approve, and the tool continues; the token is cached in `~/.cache/qobuz-downloader/tidal.json` and refreshed automatically
-- Upgrades show up in the progress output as `done: Artist - Title (24/96, upgraded from Tidal)`
-- A Tidal failure never fails the track: the Qobuz file is already on disk
-- Tracks already completed by earlier runs are not retro-upgraded; delete the file and re-run the command to redo one
-
-## Queue, retries, interruptions
-
-State lives in `.queue.sqlite3` inside your download directory:
-
-- Tracks already downloaded are **skipped** on re-runs — safe to re-run any command
-- Interrupted downloads leave a `.part` file and **resume** from where they stopped (fresh stream URL fetched automatically; if the server won't resume, it restarts cleanly)
-- Failed tracks stay marked failed and are **retried the next time you run any command** that re-adds them
-- Every file is validated as a real FLAC before being renamed into place
-
-### Resuming after a disconnect
-
-If your internet drops mid-playlist (say 50 of 1000 downloaded), just run the **same command again**:
-
-```bash
-qobuz-downloader https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --dir ~/Music
-```
-
-The 50 completed tracks are skipped, the interrupted one resumes from its `.part`, and the rest continue.
-
-To resume **without re-fetching and re-matching the playlist** (~10 minutes saved on a 1000-track list), omit the URLs entirely:
-
-```bash
-qobuz-downloader --dir ~/Music
-```
-
-This re-queues failed tracks and downloads everything still pending from the queue database.
-
-**Circuit breaker:** if 5 tracks fail in a row, the run stops instead of churning through the whole list while the network is down. Fix your connection and re-run — the queue remembers exactly where it left off.
-
-## Development
-
-```bash
-pip install -e ".[dev]"
-python -m pytest tests
-```
+Unless `--no-lyrics` is passed, each imported track gets a synced `.lrc`
+sidecar sourced from [LRCLIB](https://lrclib.net), with NetEase Cloud Music as
+a fallback. A lyrics failure never blocks an import.
 
 ## Terminal UI
 
-A Textual front end lives in [`tui/`](tui/README.md). Set it up with one
-command — it downloads the project, creates the venv, installs everything, and
-walks you through your Qobuz credentials, settings and the `quaver` command,
-ending with a live sign-in test:
-
-```powershell
-powershell -c "irm https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.ps1 | iex"   # Windows
-```
+A Textual front end lives in [`tui/`](tui/README.md). It edits the Torznab and
+qBittorrent settings, previews the release a search would pick, and shows live
+download/import progress. It never asks for a music-platform login.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.sh | bash            # macOS / Linux
+python wizard.py          # Windows
+python3 wizard.py         # macOS / Linux
 ```
 
-Or from an existing clone: `python wizard.py` (Windows) / `python3 wizard.py`
-(macOS/Linux). The app then lets you search Qobuz, paste Qobuz or Spotify
-URLs, watch live per-track progress, hold/resume individual tracks, and play
-(streamed or downloaded) right in the terminal.
+or run the bootstrap from a clean machine:
 
-Design docs: [`CONTEXT.md`](CONTEXT.md) (domain glossary) and [`docs/adr/`](docs/adr/) (decisions).
+```bash
+curl -fsSL https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.sh | bash
+```
+
+```powershell
+powershell -c "irm https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.ps1 | iex"
+```
+
+## Design docs
+
+- [`CONTEXT.md`](CONTEXT.md) — domain glossary
+- [`docs/adr/`](docs/adr/) — architecture decisions, including
+  [ADR 0003](docs/adr/0003-torrent-acquisition-backend.md)
 
 ## Disclaimer
 
-For educational purposes and personal use with your own Qobuz subscription. By using this tool you accept the [Qobuz API Terms of Use](https://static.qobuz.com/apps/api/QobuzAPI-TermsofUse.pdf). Not affiliated with Qobuz or Spotify.
+This tool finds and downloads **torrents**. You are responsible for the
+indexers, trackers and torrents you use, for respecting their rules, and for
+seeding ratios. Downloading or sharing copyrighted material without
+permission may be illegal in your jurisdiction; use this software only for
+content you have the right to download. The project does not host torrents,
+operate indexers, bypass DRM, or condone stream-ripping. It is not affiliated
+with Spotify, Qobuz, Deezer, Tidal, Prowlarr, Jackett or qBittorrent.

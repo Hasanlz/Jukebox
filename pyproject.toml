@@ -4,20 +4,20 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qobuz-downloader"
-version = "0.1.0"
-description = "Saves lossless audio files from a Qobuz subscription to the local disk."
+version = "0.2.0"
+description = "Finds music releases on torrent indexers and imports them into a local library. Spotify, Qobuz, Deezer and Tidal URLs supply metadata only."
 requires-python = ">=3.12"
-dependencies = ["httpx>=0.27", "mutagen>=1.47", "pycryptodome>=3.20"]
+dependencies = ["httpx>=0.27", "mutagen>=1.47"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 # Importer archive support is optional: the stdlib handles .zip, while these
 # enable .rar/.7z (or a system unrar/7z/bsdtar/unar fallback is used).
 archives = ["rarfile>=4.0", "py7zr>=0.21"]
-big-playlists = ["spotapi>=0.3", "redis>=5", "pymongo>=4", "websockets>=13"]
 
 [project.scripts]
 qobuz-downloader = "qobuz_downloader.cli:main"
+music-downloader = "qobuz_downloader.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/qobuz_downloader"]

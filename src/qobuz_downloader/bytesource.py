@@ -1,3 +1,10 @@
+"""A tiny streaming byte-source abstraction.
+
+The importer uses it to fetch cover art over HTTP.  It is deliberately
+independent of any music platform: the old streaming engine is gone, and
+nothing here knows about Qobuz, Tidal or Deezer.
+"""
+
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass

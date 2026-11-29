@@ -1,10 +1,18 @@
+"""Write tags and embedded cover art into imported audio files.
+
+This is the library-writing half of the importer: given a verified FLAC or
+MP3 file and the track metadata, overwrite its tags idempotently and embed
+the front cover when one can be fetched.  It has no platform or streaming
+knowledge.
+"""
+
 import logging
 from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
 
+from qobuz_downloader.bytesource import ByteSource
 from qobuz_downloader.domain import Track
-from qobuz_downloader.engine._source import ByteSource
 
 log = logging.getLogger(__name__)
 

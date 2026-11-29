@@ -275,8 +275,8 @@ _SCENE_REMOVE_PATTERNS: tuple[re.Pattern[str], ...] = (
 class ParsedRelease:
     """What a release title claims, with no guessed fields.
 
-    ``sample_rate`` is in kHz, matching ``domain.Stream.sampling_rate`` and
-    the quality ladder's 48/96 thresholds.  ``editions`` holds canonical tags;
+    ``sample_rate`` is in kHz, matching the quality ladder's 48/96
+    thresholds.  ``editions`` holds canonical tags;
     ``edition`` is the human-readable join of them.  ``title`` is an alias for
     ``album`` because a single-track release's album field is its title.
     """

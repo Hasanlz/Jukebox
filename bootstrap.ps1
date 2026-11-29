@@ -70,7 +70,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 }
 Good 'repository ready'
 
-# 3. The wizard does the rest: venv, pip installs, credentials, settings, PATH
+# 3. The wizard does the rest: venv, pip installs, torrent service settings, PATH
 Write-Host ''
 & $Py[0] @($Py[1..($Py.Length - 1)] | Where-Object { $_ }) (Join-Path $Dest 'wizard.py') @args
 exit $LASTEXITCODE

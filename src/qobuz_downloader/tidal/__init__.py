@@ -1,5 +1,9 @@
-from qobuz_downloader.tidal._interface import Tidal
-from qobuz_downloader.tidal.metadata import TidalMetadata
-from qobuz_downloader.tidal.live import LiveTidal
+"""Metadata-only Tidal adapter.
 
-__all__ = ["LiveTidal", "Tidal", "TidalMetadata"]
+The package exposes the public partner-token reader used by URL intake.  No
+device login, token cache or playback endpoint lives here.
+"""
+
+from qobuz_downloader.tidal.metadata import TidalMetadata
+
+__all__ = ["TidalMetadata"]

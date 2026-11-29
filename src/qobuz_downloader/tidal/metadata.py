@@ -2,8 +2,8 @@
 
 Every request uses the public partner token, so track, album, artist and
 playlist URLs resolve without a cached user login, a device flow or the
-playback endpoint.  The streaming client in this package is untouched and
-keeps owning those concerns.
+playback endpoint.  The streaming client has been removed; this adapter is
+the only Tidal code left.
 
 Tidal's v1 API is inconsistent about response shapes: album track items may
 carry a nested ``album`` object or only an ``albumTitle`` string, and playlist

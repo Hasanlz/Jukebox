@@ -4,7 +4,10 @@ Date: 2026-09-12
 
 ## Status
 
-Accepted
+Superseded by [ADR 0003](0003-torrent-acquisition-backend.md). The Deezer
+streaming client, Blowfish decryption and the `pycryptodome` dependency were
+removed when the torrent backend replaced streaming downloads. This document
+is kept as historical context.
 
 ## Context
 
