@@ -125,6 +125,68 @@ def test_wrong_album_by_same_artist_does_not_pass_threshold():
     assert selection.rejected[0].reason == THRESHOLD
 
 
+@pytest.mark.parametrize(
+    "wrong_album",
+    ["Album 2", "The Album", "Another Album", "Album Live"],
+)
+def test_near_duplicate_album_names_stay_below_threshold(wrong_album):
+    acquisition = album(tracks_count=10)
+    # Perfect artist, year and track count: the other components must not be
+    # able to carry a different album over the line on their own.
+    wrong = make_release(
+        f"{ARTIST} - {wrong_album} ({YEAR}) [FLAC 16/44.1] 10 tracks"
+    )
+
+    assert score_album(wrong, acquisition) < MATCH_THRESHOLD
+    selection = choose([wrong], acquisition, Quality.CD)
+    assert not selection
+    assert selection.reason == THRESHOLD
+    assert selection.rejected[0].reason == THRESHOLD
+
+
+def test_an_extra_word_does_not_slip_through_a_long_title():
+    acquisition = album(title="The Dark Side of the Moon", tracks_count=10)
+    # Character similarity is 0.96 here; only a word-aware title gate rejects
+    # the sequel.
+    sequel = make_release(
+        "Pink Floyd - The Dark Side of the Moon 2 (1973) [FLAC 16/44.1] "
+        "10 tracks"
+    )
+
+    assert score_album(sequel, acquisition) < MATCH_THRESHOLD
+
+
+@pytest.mark.parametrize(
+    "release_title",
+    [
+        f"{ARTIST} - {ALBUM} ({YEAR}) [FLAC 16/44.1] 10 tracks",
+        f"{ARTIST} - the dark side of the moon ({YEAR}) [FLAC 16/44.1] "
+        "10 tracks",
+        f"{ARTIST} - {ALBUM}! ({YEAR}) [FLAC 16/44.1] 10 tracks",
+        f"{ARTIST} - {ALBUM} (Remastered) ({YEAR}) [FLAC 16/44.1] 10 tracks",
+        f"{ARTIST} - {ALBUM} (Deluxe Edition) ({YEAR}) [FLAC 16/44.1] "
+        "10 tracks",
+    ],
+)
+def test_title_floor_keeps_exact_punctuation_case_and_edition_variants(
+    release_title,
+):
+    acquisition = album(tracks_count=10)
+    release = make_release(release_title)
+
+    assert score_album(release, acquisition) >= MATCH_THRESHOLD
+    assert choose([release], acquisition, Quality.CD).best is release
+
+
+def test_release_that_drops_a_leading_article_still_matches():
+    acquisition = album(tracks_count=10)
+    dropped = make_release(
+        "Pink Floyd - Dark Side of the Moon (1973) [FLAC 16/44.1] 10 tracks"
+    )
+
+    assert score_album(dropped, acquisition) >= MATCH_THRESHOLD
+
+
 @pytest.mark.parametrize("tag", ["Live", "Karaoke", "Tribute"])
 def test_studio_release_beats_live_karaoke_tribute(tag):
     acquisition = album(tracks_count=10)
