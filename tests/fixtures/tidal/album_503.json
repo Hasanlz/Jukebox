@@ -1,0 +1,12 @@
+{
+  "id": 503,
+  "title": "Meddle",
+  "type": "ALBUM",
+  "numberOfTracks": 2,
+  "numberOfVolumes": 1,
+  "numberOfItems": 2,
+  "releaseDate": "1971-10-30",
+  "cover": "55555555-aaaa-bbbb-cccc-666666666666",
+  "artist": {"id": 7804, "name": "Pink Floyd", "type": "MAIN"},
+  "artists": [{"id": 7804, "name": "Pink Floyd", "type": "MAIN"}]
+}

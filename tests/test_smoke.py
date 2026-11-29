@@ -4,7 +4,7 @@ from qobuz_downloader.queue import InMemoryQueue
 
 
 def test_version():
-    assert qobuz_downloader.__version__ == "0.1.0"
+    assert qobuz_downloader.__version__ == "0.2.0"
 
 
 def test_quality_ladder_is_ordered():

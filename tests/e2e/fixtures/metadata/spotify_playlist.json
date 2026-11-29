@@ -1,0 +1,58 @@
+{
+  "platform": "spotify",
+  "kind": "playlist",
+  "id": "37i9dQZF1DXcBWIGoYBM5M",
+  "url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+  "playlist": {
+    "id": "37i9dQZF1DXcBWIGoYBM5M",
+    "title": "Road Trip",
+    "platform": "spotify",
+    "native_id": "37i9dQZF1DXcBWIGoYBM5M",
+    "url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+    "track_count": 3
+  },
+  "tracks": [
+    {
+      "id": "s1",
+      "title": "Opening",
+      "artist": "Nova Vale",
+      "album": "Night Drive",
+      "album_artist": "Nova Vale",
+      "track_number": 1,
+      "track_total": 3,
+      "duration_seconds": 180,
+      "disc_number": 1,
+      "year": 2020,
+      "platform": "spotify",
+      "native_id": "s1"
+    },
+    {
+      "id": "s2",
+      "title": "Midnight",
+      "artist": "Nova Vale",
+      "album": "Night Drive",
+      "album_artist": "Nova Vale",
+      "track_number": 2,
+      "track_total": 3,
+      "duration_seconds": 200,
+      "disc_number": 1,
+      "year": 2020,
+      "platform": "spotify",
+      "native_id": "s2"
+    },
+    {
+      "id": "s1",
+      "title": "Opening",
+      "artist": "Nova Vale",
+      "album": "Night Drive",
+      "album_artist": "Nova Vale",
+      "track_number": 1,
+      "track_total": 3,
+      "duration_seconds": 180,
+      "disc_number": 1,
+      "year": 2020,
+      "platform": "spotify",
+      "native_id": "s1"
+    }
+  ]
+}

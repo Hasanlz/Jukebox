@@ -1,0 +1,43 @@
+{
+  "id": 800001,
+  "name": "The Testers",
+  "link": "https://www.deezer.com/artist/800001",
+  "picture": "https://api.deezer.com/artist/1/image",
+  "picture_small": "https://e-cdns-images.dzcdn.net/images/artist/1/56x56-000000-80-0-0.jpg",
+  "picture_medium": "https://e-cdns-images.dzcdn.net/images/artist/1/250x250-000000-80-0-0.jpg",
+  "picture_big": "https://e-cdns-images.dzcdn.net/images/artist/1/500x500-000000-80-0-0.jpg",
+  "picture_xl": "https://e-cdns-images.dzcdn.net/images/artist/1/1000x1000-000000-80-0-0.jpg",
+  "tracklist": "https://api.deezer.com/artist/800001/top?limit=50",
+  "type": "artist",
+  "albums": {
+    "data": [
+      {
+        "id": 900001,
+        "title": "Long Player",
+        "link": "https://www.deezer.com/album/900001",
+        "cover": "https://e-cdns-images.dzcdn.net/images/cover/0123456789abcdef0123456789abcdef/250x250-000000-80-0-0.jpg",
+        "cover_small": "https://e-cdns-images.dzcdn.net/images/cover/0123456789abcdef0123456789abcdef/56x56-000000-80-0-0.jpg",
+        "cover_medium": "https://e-cdns-images.dzcdn.net/images/cover/0123456789abcdef0123456789abcdef/250x250-000000-80-0-0.jpg",
+        "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/0123456789abcdef0123456789abcdef/500x500-000000-80-0-0.jpg",
+        "cover_xl": "https://e-cdns-images.dzcdn.net/images/cover/0123456789abcdef0123456789abcdef/1000x1000-000000-80-0-0.jpg",
+        "md5_image": "0123456789abcdef0123456789abcdef",
+        "tracklist": "https://api.deezer.com/album/900001/tracks",
+        "type": "album"
+      },
+      {
+        "id": 900002,
+        "title": "Second Record",
+        "link": "https://www.deezer.com/album/900002",
+        "cover": "https://e-cdns-images.dzcdn.net/images/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/250x250-000000-80-0-0.jpg",
+        "cover_small": "https://e-cdns-images.dzcdn.net/images/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/56x56-000000-80-0-0.jpg",
+        "cover_medium": "https://e-cdns-images.dzcdn.net/images/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/250x250-000000-80-0-0.jpg",
+        "cover_big": "https://e-cdns-images.dzcdn.net/images/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/500x500-000000-80-0-0.jpg",
+        "cover_xl": "https://e-cdns-images.dzcdn.net/images/cover/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/1000x1000-000000-80-0-0.jpg",
+        "md5_image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "tracklist": "https://api.deezer.com/album/900002/tracks",
+        "type": "album"
+      }
+    ],
+    "total": 3
+  }
+}

@@ -1,0 +1,101 @@
+"""Unicode-aware text helpers shared by metadata and torrent matching.
+
+These lived in ``match/live.py`` while the matcher was the only consumer.
+They are neutral now: intake adapters and the torrent release matcher need
+the same folding, title cleaning, similarity and duration rules, and the
+old matcher must keep behaving identically until ticket 15 removes it.
+"""
+
+import difflib
+import re
+import unicodedata
+
+DURATION_EXACT = 2
+DURATION_CLOSE = 5
+
+# Release noise that streaming catalogs append to titles but other catalogs
+# usually don't carry: remasters, editions, versions, "from the ...
+# soundtrack" tails, featuring credits. Stripped from both sides before
+# comparing titles and building search queries, so "Hey You - 2011
+# Remastered Version" can match "Hey You".
+_BRACKET_NOISE = re.compile(
+    r"[([{][^)\]}]*"
+    r"(?:remaster|reissue|deluxe|anniversar|expanded|edition|explicit"
+    r"|mono|stereo|version|edit|session|reimagin|from the)"
+    r"[^)\]}]*[)\]}]",
+    re.IGNORECASE,
+)
+_TAIL_NOISE = re.compile(
+    r"\s+-\s+[^-]*"
+    r"(?:remaster|reissue|edition|version|edit|session|reimagin|from the)"
+    r"[^-]*$",
+    re.IGNORECASE,
+)
+_FEAT_NOISE = re.compile(
+    r"[([{]\s*(?:feat|ft|featuring|with)\b[^)\]}]*[)\]}]"
+    r"|\s+(?:feat|featuring)\b[^()]*$"
+    r"|\s+-\s+(?:feat|ft|featuring|with)\b[^()]*$",
+    re.IGNORECASE,
+)
+
+# Soundtrack wording Spotify puts in the album name and Qobuz usually leaves
+# off: "La La Land (Original Motion Picture Soundtrack)" and "La La Land" name
+# the same release. Kept separate from the title noise, which must not widen
+# album matching everywhere.
+_ALBUM_NOISE = re.compile(
+    r"[([{][^)\]}]*"
+    r"(?:original motion picture|motion picture|soundtrack|ost\b)"
+    r"[^)\]}]*[)\]}]",
+    re.IGNORECASE,
+)
+
+
+def normalize(text: str | None) -> str:
+    """Fold case, accents and punctuation so two spellings can compare."""
+    if text is None:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    latin = re.sub(r"[^a-z0-9]+", " ", stripped).strip()
+    if latin:
+        return latin
+    # Non-Latin scripts (Persian, Arabic, CJK, ...) survive NFKD untouched;
+    # keep their letters and digits so such titles stay comparable instead
+    # of collapsing to an empty string that would match every other title.
+    return re.sub(r"[^\w]+", " ", stripped).strip().replace("_", " ").strip()
+
+
+def clean_title(title: str) -> str:
+    """Drop release noise and featuring credits from a track title."""
+    cleaned = _BRACKET_NOISE.sub(" ", title)
+    cleaned = _TAIL_NOISE.sub(" ", cleaned)
+    cleaned = _FEAT_NOISE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def clean_album(album: str | None) -> str:
+    """Album name without its soundtrack wording."""
+    if album is None:
+        return ""
+    return re.sub(r"\s+", " ", _ALBUM_NOISE.sub(" ", album)).strip()
+
+
+def similarity(left: str | None, right: str | None) -> float:
+    a, b = normalize(left), normalize(right)
+    if not a or not b:
+        # an empty (normalized) side carries no signal: calling it a 100%
+        # match — which difflib would — is how foreign-script tracks used
+        # to match random candidates
+        return 0.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+def duration_score(left: int | None, right: int | None) -> float:
+    if left is None or right is None:
+        return 0.5
+    difference = abs(left - right)
+    if difference <= DURATION_EXACT:
+        return 1.0
+    if difference <= DURATION_CLOSE:
+        return 0.6
+    return 0.0

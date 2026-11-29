@@ -105,3 +105,15 @@ def test_tracknumber_without_total_stays_two_digits():
     naming = Naming("{artist}", "{tracknumber}")
     path = naming.path_for(make_track(track_number=4))
     assert str(path) == "The Weeknd/04.flac"
+
+
+def test_disc_and_year_placeholders_render():
+    naming = Naming("{artist}/{album} ({year})", "{disc}-{tracknumber} - {title}")
+    path = naming.path_for(make_track(disc_number=2, year=2019))
+    assert str(path) == "The Weeknd/After Hours (2019)/2-03 - Blinding Lights.flac"
+
+
+def test_disc_and_year_placeholders_are_empty_when_missing():
+    naming = Naming("{artist}/{album}", "{disc}-{tracknumber} - {title}")
+    path = naming.path_for(make_track())
+    assert str(path) == "The Weeknd/After Hours/03 - Blinding Lights.flac"

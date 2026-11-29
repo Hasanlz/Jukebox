@@ -1,154 +1,98 @@
 # Quaver
 
-**Quaver** — a terminal UI for [qobuz-downloader](https://github.com/Hasanlz/qobuz-downloader):
-search Qobuz, paste Qobuz or Spotify URLs, and download lossless audio with a live
-queue view — all without leaving the terminal.
+**Quaver** — a terminal UI for the torrent acquisition backend of
+[qobuz-downloader](https://github.com/Hasanlz/qobuz-downloader).
+
+Paste a Spotify, Qobuz, Deezer or Tidal track/album/artist/playlist URL, preview
+the release a Torznab indexer would pick, queue it, and watch qBittorrent
+download and the importer write verified files into your library.  Metadata
+platforms supply catalog data only: there is no Qobuz login, no subscription
+and no streaming.
 
 ## Features
 
-- **Login screen** — email/password (app credentials scraped automatically) or
-  `QOBUZ_USER_AUTH_TOKEN` + `QOBUZ_APP_ID` + `QOBUZ_APP_SECRET`. Optional
-  "remember me" (on by default) persists credentials to
-  `~/.config/quaver/settings.json` — next launches skip the login screen
-  entirely, retrying transient network errors 3× before giving up. **Log out**
-  (button in the top bar) clears them and returns to the login screen.
-- **Queue tab** — live table of every track with status glyph, per-track progress
-  and failure reasons. Global pause (`s`), retry failed/stuck (`r`).
-- **Per-track hold** — press `h` (or Enter) on a pending row to put that track on
-  hold (⏸): the worker skips it and downloads everything else. `h`/Enter again
-  releases it. Holds survive restarts (stored in the queue database).
-- **Player bar** — plays downloaded files *and streams tracks straight from
-  Qobuz without downloading* (Find a song, press Enter). Seek bar shows how far
-  into the song you are; a live spectrum (real RMS levels read from the audio)
-  dances with the music. `space`/▶ toggles pause. Backed by `mpv` when
-  installed, `ffplay` otherwise. Vol -/Vol + adjust volume (mpv).
-- **Toasts** — a toast pops when tracks are queued, unmatched, retried, or held.
-- **Search spinner** — a loading animation runs while a Qobuz search is in flight.
+- **Service settings** — Torznab URL/API key/categories and qBittorrent
+  URL/username/password/API key/category/save path, plus library directory,
+  quality ceiling, templates, lyrics, minimum seeders and keep-torrents.
+  "Test indexer" and "Test qBittorrent" report PASS/FAIL without blocking the
+  UI.  No Qobuz credentials and no login screen.
+- **URL preview** — Find resolves the URL through the same intake router as the
+  CLI, groups wanted tracks into acquisitions, searches the indexer, and shows
+  the parsed item, the grouping and the selected release (or every rejection
+  reason) before anything is queued.
+- **Search tab** — searches Deezer by default; Qobuz and Tidal are selectable
+  when their public search is available.  Track and album results can be
+  queued.
+- **Queue tab** — one acquisition row with one child row per wanted
+  occurrence.  Rows show queue-v2 states, torrent progress, speed, seeders and
+  the selected release/indexer.  `h` holds a row (pausing its torrent and
+  stopping an in-flight import between files), `r` retries failed/unmatched
+  rows, and `s` pauses the whole queue.
+- **Player bar** — plays imported local files only.  `.flac`/`.mp3` files are
+  opened with `mpv` when installed, otherwise `ffplay`.  Seek bar and live
+  spectrum are retained.  There is no "stream on Enter".
 
-## Setup — one command
-
-**Windows (PowerShell):**
-
-```powershell
-powershell -c "irm https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.ps1 | iex"
-```
-
-**macOS / Linux:**
+## Manual setup
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.sh | bash
-```
-
-Each one downloads the project (into `~/quaver`), creates a virtual
-environment, installs everything, walks you through your Qobuz credentials and
-settings, wires up the `quaver` command for your OS, and ends with a live
-sign-in test. Re-run any time — saved values are kept. The scripts honor
-`QUAVER_REPO_URL` / `QUAVER_REF` / `QUAVER_HOME`, and forward extra arguments
-to the wizard (`--defaults`, `--check`, `--skip-install`, `--no-test`).
-Before this lands on `main`, add `QUAVER_REF=<branch>` to the environment.
-
-### Manual (any OS, from a clone of this repository)
-
-```powershell
-# Windows (PowerShell)
-py -3.12 -m venv .venv
-.venv\Scripts\activate
+python3.12 -m venv .venv
+source .venv/bin/activate
 pip install -e .
 pip install -e tui
 quaver
 ```
 
-```bash
-# macOS / Linux
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-pip install -e tui
-quaver    # in .venv/bin — add it to PATH, or:
-ln -s "$PWD/.venv/bin/quaver" ~/.local/bin/quaver
-```
+Configure the services from **Settings** (`,`).  The values persist in
+`~/.config/quaver/settings.json` (mode `0600` because it stores an indexer key
+and a qBittorrent password).  The screen ends with **Test indexer** and
+**Test qBittorrent** probes; there is no music-platform sign-in.
 
-Without a bootstrap one-liner, run the wizard from a clone: `python wizard.py`
-(Windows) / `python3 wizard.py` (macOS/Linux).
+The CLI is installed as both `music-downloader` and the compatible
+`qobuz-downloader` command.  `.rar`/`.7z` releases additionally need the
+`archives` extra and a system extractor (see the main README).
 
 ## Requirements
 
-Requires Python 3.12+ and an active Qobuz subscription (free accounts cannot
-download; Studio for Hi-Res).
+Python 3.12+, a reachable qBittorrent Web UI (4.6+), and a Torznab endpoint
+from Prowlarr or Jackett.  A metadata platform needs no account.
 
-## Run
-
-```bash
-quaver                     # downloads to ~/Music/Qobuz (configurable on login screen)
-quaver --dir ~/music/flac  # explicit download directory
-quaver --token TOK --app-id ID --app-secret SECRET   # skip the login screen
-```
-
-Credentials: log in on the first screen (remember-me is on by default — you
-won't be asked again), or export `QOBUZ_USER_AUTH_TOKEN` + `QOBUZ_APP_ID` +
-`QOBUZ_APP_SECRET` (or `QOBUZ_EMAIL` + `QOBUZ_PASSWORD`) before launching to
-skip it. On Windows, set them with `$env:QOBUZ_EMAIL = "..."` in PowerShell.
-
-## Audio playback
-
-The player bar needs a system audio tool — the wizard tells you whether it
-found one:
+For playback install `mpv` (preferred) or `ffmpeg`/`ffplay`:
 
 | Platform | Command |
 | --- | --- |
-| Windows | `winget install Gyan.FFmpeg` (or `winget install mpv`) |
-| macOS | `brew install ffmpeg` (or `brew install mpv`) |
-| Debian/Ubuntu | `sudo apt install ffmpeg` (or `sudo apt install mpv`) |
-
-`mpv` unlocks volume control; with only `ffplay` you get play/stop (and pause
-on macOS/Linux). Playback streams tracks straight from Qobuz — no download
-needed.
-
-## Proxy note
-
-`socks://` proxy environment variables (v2rayN-style exports) are normalized
-to `socks5://` automatically at startup; httpx rejects the bare `socks://`
-scheme on its own.
+| Windows | `winget install Gyan.FFmpeg` or `winget install mpv` |
+| macOS | `brew install ffmpeg` or `brew install mpv` |
+| Debian/Ubuntu | `sudo apt install ffmpeg` or `sudo apt install mpv` |
 
 ## Keys
 
 | Key | Action |
 | --- | --- |
-| `s` | Pause / resume downloads |
-| `r` | Retry failed or stuck tracks |
-| `/` | Jump to search |
-| `,` | Settings |
-| `enter` | Download URL / run search / queue selected result |
-| `down` / `up` | Move between login fields |
-| `Backspace` / `Delete` | Erase left / right of cursor |
-| `Ctrl+U` | Clear the field |
-| `Shift+paste` | Paste from system clipboard into a field |
-| `space` | Play/pause; plays the highlighted track when idle |
-| `enter` (on found track) | Stream-play it without downloading |
+| `s` | Pause / resume the whole queue |
+| `r` | Retry failed and unmatched rows |
+| `/` | Jump to the Search tab |
+| `,` | Service settings |
+| `enter` | Queue the highlighted search/preview row; on a queue row play (complete) or hold/resume |
 | `h` | Hold / release the highlighted queue row |
-| `d` | Download the highlighted preview/search row |
-| `enter` (on queue row) | Play completed track, or hold/resume it |
-
-## Install once, run anywhere
-
-The installer symlinks the executable into `~/.local/bin` (already on your
-`PATH`), so plain `quaver` works from any directory.
+| `d` | Queue the highlighted search or preview row |
+| `space` | Play/pause the local file; plays the highlighted completed row when idle |
+| `Ctrl+C` / `Ctrl+Q` | Quit |
 
 ## Layout
 
 - `src/quaver/app.py` — Textual app, main screen (queue/search/log tabs),
-  player bar, settings modal.
-- `src/quaver/login.py` — login screen and credential plumbing.
-- `src/quaver/player.py` — audio backends: `mpv` (JSON IPC) with `ffplay`
-  fallback (SIGSTOP/SIGCONT pause).
-- `src/quaver/spectrum.py` — live loudness bars (ffmpeg astats RMS reader).
-- `src/quaver/holds.py` — per-track hold store (sidecar table in the queue DB).
-- `src/quaver/worker.py` — `DownloadWorker` thread: owns its own
-  `SqliteQueue` connection, drains pending tracks through the shared
-  `Engine`, streams progress via `post_message`, honours pause and per-track
-  holds (a paused download keeps its `.part` file and resumes at the byte offset).
-- `src/quaver/settings.py` — JSON settings with credential redaction.
+  preview, player bar and settings hand-off.
+- `src/quaver/login.py` — the service-settings modal (filename kept for
+  compatibility with the old login screen) and the two connection probes.
+- `src/quaver/worker.py` — `AcquisitionWorker`: drains queue v2 through
+  `AcquisitionRunner`, forwards `ProgressEvent`s, and owns the pause/hold/stop
+  control seam.
+- `src/quaver/indexer.py` — attaches the release parser's quality/fields to
+  Torznab results.
+- `src/quaver/player.py` — `mpv` (JSON IPC) with an `ffplay` fallback.
+- `src/quaver/spectrum.py` — loudness bars read from the played file.
+- `src/quaver/holds.py` — persistent per-occurrence hold store.
+- `src/quaver/settings.py` — service/library settings with old-file migration.
 
-Tests: `pytest tui/tests` (Textual Pilot drives the real app against fake Qobuz/byte
-sources; download/pause/retry cycle, per-track holds, player lifecycle, search
-spinner, and login-navigation flows).
+Tests: `pytest tui/tests` runs the TUI offline with fake platforms, indexer,
+torrent client and importer.

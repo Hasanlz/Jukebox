@@ -55,6 +55,6 @@ else
 fi
 good "repository ready"
 
-# 3. the wizard does the rest: venv, pip installs, credentials, settings, PATH
+# 3. the wizard does the rest: venv, pip installs, torrent service settings, PATH
 printf '\n'
 exec "$PY" "$DEST/wizard.py" "$@"

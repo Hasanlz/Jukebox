@@ -1,0 +1,67 @@
+{
+  "items": [
+    {
+      "type": "track",
+      "item": {
+        "id": 4001,
+        "title": "One",
+        "duration": 180,
+        "trackNumber": 2,
+        "volumeNumber": 1,
+        "isrc": "USAA10100001",
+        "artists": [{"id": 9001, "name": "Artist One"}],
+        "album": {
+          "id": 7001,
+          "title": "Album One",
+          "cover": "77777777-aaaa-bbbb-cccc-888888888888",
+          "releaseDate": "2001-05-05",
+          "numberOfTracks": 10,
+          "artist": {"id": 9001, "name": "Artist One"}
+        }
+      }
+    },
+    {
+      "type": "track",
+      "item": {
+        "id": 4002,
+        "title": "Two",
+        "duration": 200,
+        "trackNumber": 3,
+        "volumeNumber": 1,
+        "isrc": "USAA10100002",
+        "artists": [{"id": 9002, "name": "Artist Two"}],
+        "albumTitle": "Album Two"
+      }
+    },
+    {
+      "type": "track",
+      "item": {
+        "id": 4001,
+        "title": "One",
+        "duration": 180,
+        "trackNumber": 2,
+        "volumeNumber": 1,
+        "isrc": "USAA10100001",
+        "artists": [{"id": 9001, "name": "Artist One"}],
+        "album": {
+          "id": 7001,
+          "title": "Album One",
+          "cover": "77777777-aaaa-bbbb-cccc-888888888888",
+          "releaseDate": "2001-05-05",
+          "numberOfTracks": 10,
+          "artist": {"id": 9001, "name": "Artist One"}
+        }
+      }
+    },
+    {
+      "type": "track",
+      "item": {
+        "id": 4003,
+        "title": "Three",
+        "duration": 210,
+        "artists": [{"id": 9003, "name": "Artist Three"}]
+      }
+    }
+  ],
+  "totalNumberOfItems": 4
+}

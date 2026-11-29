@@ -1,36 +1,86 @@
-"""Background worker thread that drains the queue through the Engine."""
+"""Background acquisition worker: drains queue v2 through AcquisitionRunner.
+
+The worker owns its own :class:`SqliteQueue` connection (SQLite connections are
+not shared across threads) and composes the torrent backend:
+
+* the runner is :class:`~qobuz_downloader.torrent.AcquisitionRunner`;
+* the indexer, torrent client and importer are injected, so tests and a future
+  client can run the whole loop offline;
+* :class:`RunControls` is the small control seam the UI uses to pause
+  torrents, hold one occurrence, cancel an import between files and stop the
+  thread safely.
+
+No Qobuz login, stream or ``Engine`` object is reachable from here.
+"""
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from textual.message import Message
 
-from qobuz_downloader.domain import Complete, Outcome, Quality, Track
-from qobuz_downloader.engine import Engine
-from qobuz_downloader.engine._source import ByteResponse, ByteSource
-from qobuz_downloader.naming import Naming
+from qobuz_downloader.domain import Quality, Release
 from qobuz_downloader.queue import SqliteQueue
+from qobuz_downloader.queue._model import Acquisition, State, WantedOccurrence
+from qobuz_downloader.torrent import (
+    AcquisitionRunner,
+    ImportOptions,
+    ProgressEvent,
+    TorrentComplete,
+    TorrentFailure,
+    TorrentFailureReason,
+    TorrentState,
+)
+from qobuz_downloader.torrent._planner import AcquisitionPlan, plan
 
-MAX_CONSECUTIVE_FAILURES = 5
-PROGRESS_INTERVAL = 0.2  # seconds between progress updates
-POLL_INTERVAL = 0.5  # seconds between queue polls while idle
+from .indexer import ParsedIndexer
 
-_UNSET = object()
+log = logging.getLogger(__name__)
+
+PROGRESS_INTERVAL = 0.5
+POLL_INTERVAL = 0.5
+
+#: States that mean "work still to do".  Failed/unmatched rows are retried
+#: only through the explicit retry action, never in a hot loop.
+_ACTIVE = frozenset(
+    {
+        State.PENDING,
+        State.SEARCHING,
+        State.DOWNLOADING,
+        State.IMPORTING,
+    }
+)
+
+
+class WorkerStopped(KeyboardInterrupt):
+    """The UI asked the worker to stop; leaves the queue idempotent."""
 
 
 @dataclass(slots=True)
 class WorkerEvent:
-    kind: str  # current | progress | complete | failed | paused | idle | abort | stopped
-    track: Track | None = None
+    """One event for the UI thread.
+
+    ``kind`` is ``runner`` (a backend :class:`ProgressEvent`), ``torrent``
+    (continuous download progress), ``idle``, ``paused``, ``resumed``,
+    ``stopped`` or ``error``.
+    """
+
+    kind: str
+    progress: ProgressEvent | None = None
+    acquisition: Acquisition | None = None
+    occurrence: WantedOccurrence | None = None
+    release: Release | None = None
+    info_hash: str | None = None
+    torrent_progress: float | None = None
+    speed: int | None = None
+    seeders: int | None = None
     text: str = ""
-    done: int = 0
-    total: int | None = None
-    outcome: Outcome | None = None
 
 
 class WorkerEventMessage(Message):
@@ -39,181 +89,677 @@ class WorkerEventMessage(Message):
         self.event = event
 
 
-class ProgressSource(ByteSource):
-    """Wraps a byte source, counting streamed bytes and honouring cancellation.
-
-    The report callback runs in the worker thread. Raising KeyboardInterrupt
-    aborts the current attempt while keeping the .part file, so the Engine's
-    range-resume picks up where it stopped. The Engine only catches Exception,
-    so the interrupt surfaces cleanly to the worker loop.
-    """
-
-    def __init__(self, inner: ByteSource) -> None:
-        self._inner = inner
-        self._report: Callable[[int, int | None], None] = lambda done, total: None
-
-    def begin(self, report: Callable[[int, int | None], None]) -> None:
-        self._report = report
-
-    def stream(self, url: str, start: int) -> ByteResponse:
-        response = self._inner.stream(url, start)
-        total = start + response.length if response.length is not None else None
-        return ByteResponse(
-            status=response.status,
-            length=response.length,
-            chunks=self._chunks(response.chunks, total),
-        )
-
-    def _chunks(self, chunks: Iterator[bytes], total: int | None) -> Iterator[bytes]:
-        done = 0
-        self._report(done, total)
-        for chunk in chunks:
-            done += len(chunk)
-            self._report(done, total)
-            yield chunk
-        self._report(done, total)
+# ---------------------------------------------------------------------------
+# Control seam
+# ---------------------------------------------------------------------------
 
 
-class DownloadWorker(threading.Thread):
-    """Owns a SqliteQueue connection and downloads pending tracks one at a time.
+class RunControls:
+    """Thread-safe pause/hold/stop state shared by the UI and the worker.
 
-    All UI notification happens through app.post_message, which is thread-safe.
+    Holding an occurrence pauses the torrent of its acquisition.  A global
+    pause pauses every active torrent and asks an in-flight import to stop
+    before the next file.  Releasing either resumes the torrent; the queue row
+    stays intact either way.
     """
 
     def __init__(
         self,
-        app,
-        qobuz,
-        base_source: ByteSource,
-        db_path: Path,
-        naming: Naming,
-        lyrics,  # LyricsSource | None
-        quality: Quality,
-        is_held=None,  # Callable[[str], bool]
+        held: Iterable[str] | None = None,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        super().__init__(daemon=True, name="quaver-worker")
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._paused = threading.Event()
+        self._sleep = sleep
+        self._clock = clock
+        self._held: dict[str, str | None] = {
+            key: None for key in (held or ())
+        }
+        self._client: Any = None
+        self._active_hash: str | None = None
+        self._active_acquisition: str | None = None
+        self._active_release: Release | None = None
+        self._paused_hashes: set[str] = set()
+
+    # -- stop ----------------------------------------------------------
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop.set()
+            self._resume_all_locked()
+        self._wake_import()
+
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def check_stop(self) -> None:
+        if self._stop.is_set():
+            raise WorkerStopped("worker stopped")
+
+    # -- global pause --------------------------------------------------
+
+    def pause_all(self) -> None:
+        self._paused.set()
+        with self._lock:
+            self._cancel_import_locked()
+            self._sync_active_locked()
+
+    def resume_all(self) -> None:
+        self._paused.clear()
+        with self._lock:
+            self._sync_active_locked()
+
+    def is_paused(self) -> bool:
+        return self._paused.is_set()
+
+    # -- per-occurrence hold -------------------------------------------
+
+    def hold(self, occurrence_key: str, acquisition_id: str | None = None) -> None:
+        with self._lock:
+            self._held[occurrence_key] = acquisition_id
+            if acquisition_id is not None and acquisition_id == self._active_acquisition:
+                self._cancel_import_locked()
+                self._sync_active_locked()
+
+    def release(self, occurrence_key: str) -> None:
+        with self._lock:
+            self._held.pop(occurrence_key, None)
+            self._sync_active_locked()
+
+    def held(self) -> set[str]:
+        with self._lock:
+            return set(self._held)
+
+    def is_held_occurrence(self, occurrence_key: str) -> bool:
+        with self._lock:
+            return occurrence_key in self._held
+
+    def is_held_acquisition(self, acquisition_id: str | None) -> bool:
+        if acquisition_id is None:
+            return False
+        with self._lock:
+            return any(
+                owner == acquisition_id for owner in self._held.values()
+            )
+
+    # -- active torrent ------------------------------------------------
+
+    def set_client(self, client: Any) -> None:
+        with self._lock:
+            self._client = client
+
+    def set_active(
+        self,
+        acquisition: Acquisition | None,
+        release: Release | None = None,
+    ) -> None:
+        with self._lock:
+            if self._active_hash and acquisition is not None:
+                if acquisition.id != self._active_acquisition:
+                    if not self._should_pause_locked(self._active_hash):
+                        self._resume_hash_locked(self._active_hash)
+                    self._active_hash = None
+            self._active_acquisition = (
+                None if acquisition is None else acquisition.id
+            )
+            if release is not None:
+                self._active_release = release
+
+    def set_torrent(self, info_hash: str | None) -> None:
+        with self._lock:
+            if self._active_hash and self._active_hash != info_hash:
+                if not self._should_pause_locked(self._active_hash):
+                    self._resume_hash_locked(self._active_hash)
+            self._active_hash = info_hash
+
+    def release_active(self) -> None:
+        with self._lock:
+            if self._active_hash and not self._should_pause_locked(
+                self._active_hash
+            ):
+                self._resume_hash_locked(self._active_hash)
+            self._active_hash = None
+            self._active_acquisition = None
+            self._active_release = None
+
+    def sync_torrent(self, info_hash: str) -> None:
+        """Pause or resume ``info_hash`` to match the current controls."""
+        with self._lock:
+            if self._should_pause_locked(info_hash):
+                self._pause_hash_locked(info_hash)
+            else:
+                self._resume_hash_locked(info_hash)
+
+    def should_pause(self, info_hash: str | None = None) -> bool:
+        with self._lock:
+            return self._should_pause_locked(info_hash)
+
+    def cancel_import(self) -> bool:
+        """True between files when this acquisition's hold/pause/stop applies."""
+        with self._lock:
+            if self._stop.is_set() or self._paused.is_set():
+                return True
+            return any(
+                owner is None or owner == self._active_acquisition
+                for owner in self._held.values()
+            )
+
+    def _should_pause_locked(self, info_hash: str | None) -> bool:
+        if self._stop.is_set() or self._paused.is_set():
+            return True
+        if self.is_held_acquisition(self._active_acquisition):
+            return True
+        return False
+
+    def _sync_active_locked(self) -> None:
+        if self._active_hash is None:
+            return
+        if self._should_pause_locked(self._active_hash):
+            self._pause_hash_locked(self._active_hash)
+        else:
+            self._resume_hash_locked(self._active_hash)
+
+    def _pause_hash_locked(self, info_hash: str) -> None:
+        client = self._client
+        if client is None or info_hash in self._paused_hashes:
+            return
+        self._paused_hashes.add(info_hash)
+        try:
+            client.pause(info_hash)
+        except Exception:  # noqa: BLE001 - pause is advisory
+            log.warning("could not pause torrent %s", info_hash)
+
+    def _resume_hash_locked(self, info_hash: str) -> None:
+        client = self._client
+        if client is None or info_hash not in self._paused_hashes:
+            return
+        self._paused_hashes.discard(info_hash)
+        try:
+            client.resume(info_hash)
+        except Exception:  # noqa: BLE001 - resume is advisory
+            log.warning("could not resume torrent %s", info_hash)
+
+    def _resume_all_locked(self) -> None:
+        for info_hash in tuple(self._paused_hashes):
+            self._resume_hash_locked(info_hash)
+
+    def _cancel_import_locked(self) -> None:
+        # The importer's cancel callback observes the same state; no event is
+        # needed, and no state is mutated here.  Kept as a named seam so the
+        # intent of each control path is explicit.
+        return None
+
+    def _wake_import(self) -> None:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Controlled wrappers around the real client/importer
+# ---------------------------------------------------------------------------
+
+
+class ControlledClient:
+    """A torrent client that reports progress and honours controls.
+
+    ``wait`` is the TUI's watch loop: it polls ``status`` so it can pause and
+    resume the torrent, emit download speed/seeders/progress, and notice a
+    stop request.  The actual protocol calls still go to the injected client.
+    """
+
+    def __init__(
+        self,
+        inner: Any,
+        controls: RunControls,
+        report: Callable[[Any], None],
+        *,
+        poll_interval: float = PROGRESS_INTERVAL,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.inner = inner
+        self._controls = controls
+        self._report = report
+        self._poll_interval = poll_interval
+        self._sleep = sleep
+        self._clock = clock
+        controls.set_client(self)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def add(self, source: Any, **kwargs: Any) -> Any:
+        handle = self.inner.add(source, **kwargs)
+        info_hash = getattr(handle, "info_hash", None)
+        if info_hash:
+            self._controls.set_torrent(str(info_hash))
+        return handle
+
+    def wait(
+        self,
+        info_hash: str,
+        *,
+        timeout: float | None = None,
+        poll_interval: float | None = None,
+        stall_timeout: float | None = None,
+    ) -> TorrentComplete | TorrentFailure:
+        self._controls.set_torrent(info_hash)
+        interval = self._poll_interval if poll_interval is None else poll_interval
+        limit = 3600.0 if timeout is None else timeout
+        started = self._clock()
+        last_progress = -1.0
+        last_change = started
+        status: Any = None
+
+        while True:
+            self._controls.check_stop()
+            status = self.inner.status(info_hash)
+            if status is not None:
+                self._controls.sync_torrent(info_hash)
+                self._report(status)
+                now = self._clock()
+                if status.state is TorrentState.ERROR:
+                    return TorrentFailure(
+                        info_hash=info_hash,
+                        reason=TorrentFailureReason.ERROR,
+                        message=f"torrent failed: {status.error or 'qBittorrent error'}",
+                        state=status.state,
+                        error=status.error,
+                    )
+                if status.state is TorrentState.MISSING_FILES:
+                    return TorrentFailure(
+                        info_hash=info_hash,
+                        reason=TorrentFailureReason.MISSING_FILES,
+                        message=(
+                            "torrent failed:"
+                            f" {status.error or 'data files are missing'}"
+                        ),
+                        state=status.state,
+                        error=status.error,
+                    )
+                if status.is_complete:
+                    return TorrentComplete(
+                        info_hash=info_hash,
+                        content_path=status.content_path,
+                        save_path=status.save_path,
+                        name=status.name,
+                        files=tuple(self.inner.files(info_hash)),
+                        status=status,
+                    )
+                if status.progress > last_progress:
+                    last_progress = status.progress
+                    last_change = now
+                if self._controls.should_pause(info_hash):
+                    # A paused torrent must not trip a stall/timeout timer.
+                    started = now
+                    last_change = now
+                elif (
+                    stall_timeout is not None
+                    and stall_timeout > 0
+                    and status.state
+                    in (TorrentState.DOWNLOADING, TorrentState.STALLED)
+                    and now - last_change >= stall_timeout
+                ):
+                    return TorrentFailure(
+                        info_hash=info_hash,
+                        reason=TorrentFailureReason.STALLED,
+                        message=(
+                            "torrent made no progress for"
+                            f" {stall_timeout:g} seconds"
+                        ),
+                        state=status.state,
+                        error=status.error,
+                    )
+
+            if self._clock() - started >= limit:
+                return TorrentFailure(
+                    info_hash=info_hash,
+                    reason=TorrentFailureReason.TIMEOUT,
+                    message=(
+                        f"timed out after {limit:g} seconds waiting for"
+                        " torrent completion"
+                    ),
+                    state=None if status is None else status.state,
+                )
+            self._sleep(interval)
+
+    def pause(self, info_hash: str) -> None:
+        self.inner.pause(info_hash)
+
+    def resume(self, info_hash: str) -> None:
+        self.inner.resume(info_hash)
+
+
+class ControlledImporter:
+    """Inject the UI's cancel callback into the importer's file loop."""
+
+    def __init__(
+        self,
+        inner: Any,
+        options: ImportOptions,
+        controls: RunControls,
+    ) -> None:
+        self.inner = inner
+        self._options = options
+        self._controls = controls
+
+    def import_torrent(
+        self,
+        complete: Any,
+        occurrences: Sequence[WantedOccurrence],
+        **_: Any,
+    ) -> Any:
+        options = replace(self._options, cancel=self._controls.cancel_import)
+        if hasattr(self.inner, "import_completed"):
+            return self.inner.import_completed(
+                complete,
+                occurrences=list(occurrences),
+                options=options,
+            )
+        return self.inner.import_torrent(complete, occurrences)
+
+
+# ---------------------------------------------------------------------------
+# Worker
+# ---------------------------------------------------------------------------
+
+
+RunnerFactory = Callable[[Any, Any, Any, Any, Any, Any], Any]
+
+
+@dataclass(slots=True)
+class WorkerServices:
+    """The pieces a worker needs; replaced wholesale on a settings change."""
+
+    indexer: Any
+    client: Any
+    importer: Any
+    import_options: ImportOptions
+    quality: Quality = Quality.HIRES_192
+    allow_lossy: bool = False
+    allow_better: bool = False
+    min_seeders: int = 1
+    keep_torrents: bool = False
+    torrent_root: Path | None = None
+    runner_factory: RunnerFactory | None = None
+
+
+class AcquisitionWorker(threading.Thread):
+    """Drain pending queue-v2 occurrences one acquisition at a time."""
+
+    def __init__(
+        self,
+        app: Any,
+        db_path: Path,
+        services: WorkerServices,
+        *,
+        controls: RunControls | None = None,
+        poll_interval: float = POLL_INTERVAL,
+        runner_factory: RunnerFactory | None = None,
+    ) -> None:
+        super().__init__(daemon=True, name="quaver-acquire")
         self._app = app
-        self._qobuz = qobuz
-        self._progress = ProgressSource(base_source)
-        self._db_path = db_path
-        self._naming = naming
-        self._lyrics = lyrics
-        self._preferred = quality
-        self._engine = Engine(qobuz, naming, source=self._progress, lyrics=lyrics)
+        self._db_path = Path(db_path)
+        self._services = services
+        self._runner_factory = runner_factory or services.runner_factory
+        self._controls = controls or RunControls()
+        self._poll_interval = poll_interval
         self._wake = threading.Event()
-        self._stop_requested = threading.Event()
-        self._cancel_current = threading.Event()
-        self._busy = False
-        self._is_held = is_held or (lambda track_id: False)
+        self._reconfigure = threading.Lock()
+        self._idle_reported = False
+
+    # -- UI controls ---------------------------------------------------
+
+    @property
+    def controls(self) -> RunControls:
+        return self._controls
 
     def kick(self) -> None:
         self._wake.set()
 
-    def set_quality(self, quality: Quality) -> None:
-        self._preferred = quality
-
-    def reconfigure(self, naming: Naming | object = _UNSET, lyrics: object = _UNSET) -> None:
-        if naming is not _UNSET:
-            self._naming = naming
-        if lyrics is not _UNSET:
-            self._lyrics = lyrics
-        self._engine = Engine(self._qobuz, self._naming, source=self._progress, lyrics=self._lyrics)
-
     def pause(self) -> None:
-        self._cancel_current.set()
+        self._controls.pause_all()
+        self._emit(WorkerEvent("paused", text="downloads paused"))
 
     def resume(self) -> None:
-        self._cancel_current.clear()
+        self._controls.resume_all()
+        self._emit(WorkerEvent("resumed", text="downloads resumed"))
         self._wake.set()
 
     def stop(self) -> None:
-        self._stop_requested.set()
-        # interrupt an in-flight download so join() does not hang on a live
-        # HTTP read (the .part file keeps its bytes for byte-resume)
-        self._cancel_current.set()
+        self._controls.stop()
         self._wake.set()
 
     def is_paused(self) -> bool:
-        return self._cancel_current.is_set() and not self._stop_requested.is_set()
+        return self._controls.is_paused()
+
+    def reconfigure(self, services: WorkerServices) -> None:
+        with self._reconfigure:
+            self._services = services
+            self._runner_factory = services.runner_factory
+        self._emit(WorkerEvent("idle", text="settings reloaded"))
+        self._wake.set()
+
+    def hold(self, occurrence_key: str, acquisition_id: str | None) -> None:
+        self._controls.hold(occurrence_key, acquisition_id)
+        self._wake.set()
+
+    def release(self, occurrence_key: str) -> None:
+        self._controls.release(occurrence_key)
+        self._wake.set()
+
+    # -- loop ----------------------------------------------------------
 
     def run(self) -> None:
         queue = SqliteQueue(self._db_path)
-        consecutive = 0
         try:
-            while not self._stop_requested.is_set():
-                if self._cancel_current.is_set():
+            while not self._controls.stopped():
+                if self._controls.is_paused():
                     self._emit(WorkerEvent("paused"))
-                    while not self._stop_requested.is_set() and self._cancel_current.is_set():
-                        if self._wake.wait(POLL_INTERVAL):
-                            self._wake.clear()
+                    self._wait_for_wake()
                     continue
-                tracks = queue.pending(limit=200)
-                track = pick_next(tracks, self._is_held)
-                if track is None:
-                    if tracks:
-                        # Everything pending is on hold.
-                        if self._busy:
-                            self._busy = False
-                            self._emit(WorkerEvent("idle", text="all tracks on hold"))
-                    else:
-                        if self._busy:
-                            self._busy = False
-                            self._emit(WorkerEvent("idle"))
-                    if self._wake.wait(POLL_INTERVAL):
-                        self._wake.clear()
-                    continue
-                self._emit(WorkerEvent("current", track=track))
                 try:
-                    outcome = self._download(track)
+                    worked = self._cycle(queue)
+                except WorkerStopped:
+                    break
                 except KeyboardInterrupt:
+                    # Includes ImportCancelled: a hold/pause stopped an
+                    # in-flight import between files.  Rows already written
+                    # stay imported and are skipped on the next run.
+                    if self._controls.stopped():
+                        break
+                    self._controls.release_active()
+                    self._emit(WorkerEvent("idle", text="import paused"))
+                    self._wait_for_wake()
                     continue
-                if isinstance(outcome, Complete):
-                    queue.complete(track)
-                    consecutive = 0
-                    self._emit(WorkerEvent("complete", track=track, outcome=outcome))
-                else:
-                    queue.fail(track, outcome.reason)
-                    consecutive += 1
+                except Exception as error:  # noqa: BLE001 - one cycle must not kill the UI
+                    log.exception("acquisition cycle failed")
                     self._emit(
-                        WorkerEvent("failed", track=track, text=outcome.reason, outcome=outcome)
-                    )
-                    if consecutive >= MAX_CONSECUTIVE_FAILURES:
-                        remaining = len(queue.pending())
-                        self._emit(
-                            WorkerEvent("abort", text=f"{remaining} track(s) still pending")
+                        WorkerEvent(
+                            "error",
+                            text=f"{type(error).__name__}: {error}",
                         )
-                        consecutive = 0
-                        self._wake.clear()
-                        while not self._stop_requested.is_set() and not self._wake.wait(
-                            POLL_INTERVAL
-                        ):
-                            pass
-                        self._wake.clear()
+                    )
+                    self._wait_for_wake()
+                    continue
+                if not worked:
+                    if not self._idle_reported:
+                        self._emit(WorkerEvent("idle"))
+                        self._idle_reported = True
+                    self._wait_for_wake()
+                else:
+                    self._idle_reported = False
         finally:
+            self._controls.release_active()
             queue.close()
             self._emit(WorkerEvent("stopped"))
 
-    def _download(self, track: Track) -> Outcome:
-        last = [0.0]
+    def _cycle(self, queue: SqliteQueue) -> bool:
+        occurrences = [
+            occurrence
+            for occurrence in queue.occurrences()
+            if occurrence.status in _ACTIVE
+            and not self._controls.is_held_occurrence(occurrence.key)
+        ]
+        if not occurrences:
+            return False
 
-        def report(done: int, total: int | None) -> None:
-            if self._cancel_current.is_set():
-                raise KeyboardInterrupt
-            now = time.monotonic()
-            if (total is not None and done >= total) or now - last[0] >= PROGRESS_INTERVAL:
-                last[0] = now
-                self._emit(WorkerEvent("progress", track=track, done=done, total=total))
+        plans = plan(occurrences)
+        if not plans:
+            return False
 
-        self._progress.begin(report)
-        return self._engine.download(track, self._preferred)
+        with self._reconfigure:
+            services = self._services
+        if (
+            services.indexer is None
+            or services.client is None
+            or services.importer is None
+        ):
+            self._emit(
+                WorkerEvent(
+                    "error",
+                    text="configure the indexer and qBittorrent in Settings",
+                )
+            )
+            return False
+        indexer = services.indexer
+        if indexer is not None and not isinstance(indexer, ParsedIndexer):
+            indexer = ParsedIndexer(indexer)
+        controlled_client = ControlledClient(
+            services.client,
+            self._controls,
+            self._torrent_progress,
+        )
+        importer = ControlledImporter(
+            services.importer,
+            services.import_options,
+            self._controls,
+        )
+
+        def progress(event: ProgressEvent) -> None:
+            self._on_progress(event)
+
+        if self._runner_factory is not None:
+            runner = self._runner_factory(
+                queue,
+                indexer,
+                controlled_client,
+                importer,
+                progress,
+                services,
+            )
+        else:
+            runner = self._default_runner(
+                queue, services, indexer, controlled_client, importer, progress
+            )
+        try:
+            runner.run(plans)
+        finally:
+            self._controls.release_active()
+        return True
+
+    def _default_runner(
+        self,
+        queue: SqliteQueue,
+        services: WorkerServices,
+        indexer: Any,
+        client: Any,
+        importer: Any,
+        progress: Callable[[ProgressEvent], None],
+    ) -> AcquisitionRunner:
+        from qobuz_downloader.torrent import choose
+
+        return AcquisitionRunner(
+            indexer,
+            choose,
+            client,
+            importer,
+            queue,
+            progress=progress,
+            quality=services.quality,
+            allow_lossy=services.allow_lossy,
+            allow_better=services.allow_better,
+            min_seeders=services.min_seeders,
+            keep_torrents=services.keep_torrents,
+            download_root=services.torrent_root,
+        )
+
+    # -- event plumbing ------------------------------------------------
+
+    def _on_progress(self, event: ProgressEvent) -> None:
+        if event.kind == "selected" and event.acquisition is not None:
+            self._controls.set_active(event.acquisition, event.release)
+        self._emit(WorkerEvent("runner", progress=event))
+
+    def _torrent_progress(self, status: Any) -> None:
+        self._emit(
+            WorkerEvent(
+                "torrent",
+                info_hash=getattr(status, "info_hash", None),
+                torrent_progress=getattr(status, "progress", None),
+                speed=getattr(status, "download_speed", None),
+                seeders=getattr(
+                    status,
+                    "swarm_seeds",
+                    getattr(status, "seeds", None),
+                ),
+                text=getattr(status, "name", "") or "",
+            )
+        )
 
     def _emit(self, event: WorkerEvent) -> None:
         self._app.post_message(WorkerEventMessage(event))
 
+    def _wait_for_wake(self) -> None:
+        while not self._controls.stopped():
+            if self._controls.is_paused():
+                if self._wake.wait(self._poll_interval):
+                    self._wake.clear()
+                    return
+                continue
+            if self._wake.wait(self._poll_interval):
+                self._wake.clear()
+                return
+            return
 
-def pick_next(tracks: list[Track], is_held) -> Track | None:
-    """First track that is not on hold, or None when everything is held."""
-    for track in tracks:
-        if not is_held(track.id):
-            return track
-    return None
+
+def pending_plans(queue: SqliteQueue, controls: RunControls) -> list[AcquisitionPlan]:
+    """Test/helper: plans for every active, unheld occurrence."""
+    occurrences = [
+        occurrence
+        for occurrence in queue.occurrences()
+        if occurrence.status in _ACTIVE
+        and not controls.is_held_occurrence(occurrence.key)
+    ]
+    return plan(occurrences)
+
+
+def retry_occurrences(queue: SqliteQueue, keys: Iterable[str] | None = None) -> int:
+    """Move failed/unmatched rows (or the named keys) back to pending."""
+    rows = queue.occurrences()
+    wanted = set(keys) if keys is not None else None
+    count = 0
+    touched: set[str] = set()
+    for occurrence in rows:
+        if occurrence.status not in (State.FAILED, State.UNMATCHED):
+            continue
+        if wanted is not None and occurrence.key not in wanted:
+            continue
+        queue.set_occurrence_status(occurrence.key, State.PENDING, reason=None)
+        if occurrence.acquisition_id:
+            touched.add(occurrence.acquisition_id)
+        count += 1
+    for acquisition_id in touched:
+        try:
+            queue.set_acquisition_state(
+                acquisition_id, State.PENDING, reason=None
+            )
+            # A retry means "give the releases another chance": stale failed
+            # candidates would otherwise be skipped by the exhaustion gate.
+            queue.clear_candidates(acquisition_id)
+            queue.select_release(acquisition_id, None)
+        except KeyError:
+            pass
+    return count

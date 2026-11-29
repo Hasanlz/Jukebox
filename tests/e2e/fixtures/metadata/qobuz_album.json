@@ -1,0 +1,60 @@
+{
+  "platform": "qobuz",
+  "kind": "album",
+  "id": "0060254746222",
+  "url": "https://www.qobuz.com/album/night-drive/0060254746222",
+  "album": {
+    "id": "0060254746222",
+    "title": "Night Drive",
+    "artist": "Nova Vale",
+    "album_artist": "Nova Vale",
+    "year": 2020,
+    "tracks_count": 3,
+    "platform": "qobuz",
+    "native_id": "0060254746222"
+  },
+  "tracks": [
+    {
+      "id": "q1",
+      "title": "Opening",
+      "artist": "Nova Vale",
+      "album": "Night Drive",
+      "album_artist": "Nova Vale",
+      "track_number": 1,
+      "track_total": 3,
+      "duration_seconds": 180,
+      "disc_number": 1,
+      "year": 2020,
+      "platform": "qobuz",
+      "native_id": "q1"
+    },
+    {
+      "id": "q2",
+      "title": "Midnight",
+      "artist": "Nova Vale",
+      "album": "Night Drive",
+      "album_artist": "Nova Vale",
+      "track_number": 2,
+      "track_total": 3,
+      "duration_seconds": 200,
+      "disc_number": 1,
+      "year": 2020,
+      "platform": "qobuz",
+      "native_id": "q2"
+    },
+    {
+      "id": "q3",
+      "title": "Home",
+      "artist": "Nova Vale",
+      "album": "Night Drive",
+      "album_artist": "Nova Vale",
+      "track_number": 3,
+      "track_total": 3,
+      "duration_seconds": 220,
+      "disc_number": 1,
+      "year": 2020,
+      "platform": "qobuz",
+      "native_id": "q3"
+    }
+  ]
+}

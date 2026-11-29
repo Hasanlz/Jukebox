@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Fake Indexer</title>
+    <item>
+      <title>Nova Vale - Night Drive (2020) [FLAC 16-44]</title>
+      <guid>https://indexer.invalid/details/night-drive-partial</guid>
+      <link>magnet:?xt=urn:btih:2929292929292929292929292929292929292929&amp;dn=Night+Drive</link>
+      <torznab:attr name="category" value="3040" />
+      <torznab:attr name="size" value="2000000" />
+      <torznab:attr name="seeders" value="50" />
+      <torznab:attr name="peers" value="5" />
+      <torznab:attr name="infohash" value="2929292929292929292929292929292929292929" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:2929292929292929292929292929292929292929&amp;dn=Night+Drive" />
+    </item>
+    <item>
+      <title>Nova Vale - Night Drive (2020) [FLAC 16-44] [Deluxe Edition]</title>
+      <guid>https://indexer.invalid/details/night-drive-deluxe</guid>
+      <link>magnet:?xt=urn:btih:3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a&amp;dn=Night+Drive+Deluxe</link>
+      <torznab:attr name="category" value="3040" />
+      <torznab:attr name="size" value="3000000" />
+      <torznab:attr name="seeders" value="10" />
+      <torznab:attr name="peers" value="2" />
+      <torznab:attr name="infohash" value="3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a&amp;dn=Night+Drive+Deluxe" />
+    </item>
+  </channel>
+</rss>

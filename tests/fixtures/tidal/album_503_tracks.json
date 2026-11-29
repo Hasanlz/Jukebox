@@ -1,0 +1,25 @@
+{
+  "items": [
+    {
+      "id": 3001,
+      "title": "One of These Days",
+      "duration": 356,
+      "trackNumber": 1,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7100001",
+      "artists": [{"name": "Pink Floyd"}],
+      "albumTitle": "Meddle"
+    },
+    {
+      "id": 3002,
+      "title": "Echoes",
+      "duration": 1420,
+      "trackNumber": 2,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7100002",
+      "artists": [{"name": "Pink Floyd"}],
+      "albumTitle": "Meddle"
+    }
+  ],
+  "totalNumberOfItems": 2
+}

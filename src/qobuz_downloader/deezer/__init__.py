@@ -1,4 +1,12 @@
-from qobuz_downloader.deezer._interface import Deezer
-from qobuz_downloader.deezer.live import LiveDeezer
+"""Public-metadata Deezer adapter.
 
-__all__ = ["Deezer", "LiveDeezer"]
+The package exposes the reader used by URL intake.  There is no ARL cookie,
+gw-light session, media URL or Blowfish decryption here.
+"""
+
+from qobuz_downloader.deezer._metadata import (
+    DeezerMetadata,
+    DeezerMetadataError,
+)
+
+__all__ = ["DeezerMetadata", "DeezerMetadataError"]

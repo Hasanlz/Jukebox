@@ -1,0 +1,1049 @@
+"""Parse a torrent release name into the fields acquisition needs.
+
+A release title is the only description of a torrent before it is downloaded::
+
+    Artist - Album (2019) [FLAC 24-96]
+    Artist-Album-2019-WEB-FLAC
+    VA - Compilation (2005) [MP3 320]
+
+The parser is deliberately conservative.  It never guesses a tier from an
+incomplete spec: ``FLAC`` without a bit depth and sample rate classifies as
+``None`` so the importer can probe the actual audio after download.  Unknown
+fields stay ``None``.  No function here performs I/O and ``parse_release``
+never raises on arbitrary text.
+
+``Release.parsed`` stores the JSON-safe result of :meth:`ParsedRelease.as_dict`;
+the provider category is only a hint and never overrides a title that says
+``FLAC``.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, replace
+from typing import Any
+
+from qobuz_downloader.domain import Quality, Release
+
+__all__ = ["ParsedRelease", "classify_quality", "parse_release"]
+
+
+# ---------------------------------------------------------------------------
+# Recognisers
+# ---------------------------------------------------------------------------
+
+# Longest/most specific first.  ``M4A`` is intentionally treated as its own
+# unsupported format rather than as AAC: we cannot tell whether an M4A holds
+# lossless ALAC or lossy AAC from the name alone, so it never becomes a tier.
+_FORMATS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("FLAC", re.compile(r"(?<![A-Za-z0-9])flac(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("ALAC", re.compile(r"(?<![A-Za-z0-9])alac(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("M4A", re.compile(r"(?<![A-Za-z0-9])m4a(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("WAV", re.compile(r"(?<![A-Za-z0-9])wav(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("APE", re.compile(r"(?<![A-Za-z0-9])ape(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("MP3", re.compile(r"(?<![A-Za-z0-9])mp3(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("OGG", re.compile(r"(?<![A-Za-z0-9])ogg(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("AAC", re.compile(r"(?<![A-Za-z0-9])aac(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("OPUS", re.compile(r"(?<![A-Za-z0-9])opus(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("WMA", re.compile(r"(?<![A-Za-z0-9])wma(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("DSD", re.compile(r"(?<![A-Za-z0-9])dsd(?![A-Za-z0-9])", re.IGNORECASE)),
+)
+
+_UNSUPPORTED_FORMATS = frozenset(
+    {"ALAC", "M4A", "WAV", "APE", "OGG", "AAC", "OPUS", "WMA", "DSD"}
+)
+
+# ``CD`` must not swallow ``CD1`` / ``CD 1``: those are disc markers, not
+# media.  The negative lookahead is the exact bug this ticket calls out.
+_MEDIA: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "WEB-DL",
+        re.compile(r"(?<![A-Za-z0-9])web[\s._-]?dl(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    (
+        "Blu-ray",
+        re.compile(r"(?<![A-Za-z0-9])blu[\s._-]?ray(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    ("SACD", re.compile(r"(?<![A-Za-z0-9])sacd(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "CDR",
+        re.compile(r"(?<![A-Za-z0-9])cd[\s._-]?r(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    (
+        "Vinyl",
+        re.compile(r"(?<![A-Za-z0-9])(?:vinyl|vinil)(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    ("DVD", re.compile(r"(?<![A-Za-z0-9])dvd(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "CD",
+        re.compile(
+            r"(?<![A-Za-z0-9])cd(?![A-Za-z0-9])(?![\s._-]*\d)", re.IGNORECASE
+        ),
+    ),
+    ("WEB", re.compile(r"(?<![A-Za-z0-9])web(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "Digital",
+        re.compile(r"(?<![A-Za-z0-9])digital(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+)
+
+# 16/44.1, 16-44, 24/96, 24-96, 24bit-192kHz, [24/44], 24 bit / 96 kHz.
+# The optional unit is part of the pair: without it the depth/rate pass eats
+# "24bit-192" and strands "kHz" in the album title.
+_DEPTH_RATE_RE = re.compile(
+    r"(?<!\d)(16|24|32)\s*(?:bit|bits)?\s*[/\-x×]\s*"
+    r"(\d{2,3}(?:\.\d+)?)\s*(?:k?hz)?(?!\d)",
+    re.IGNORECASE,
+)
+# 24bit, 24 bits
+_BIT_DEPTH_RE = re.compile(r"(?<!\d)(16|24|32)\s*(?:bit|bits)(?!\w)", re.IGNORECASE)
+# 96kHz, 44.1 kHz, 192hz
+_SAMPLE_RATE_RE = re.compile(
+    r"(?<!\d)(\d{2,3}(?:\.\d+)?)\s*(?:k?hz)(?!\w)", re.IGNORECASE
+)
+# 320, 320kbps, 256 kbit/s
+_BITRATE_RE = re.compile(
+    r"(?<!\d)(\d{2,3})\s*(?:kbps|kbit(?:/s)?)(?!\w)", re.IGNORECASE
+)
+# V0, V2 (LAME VBR preset)
+_VBR_RE = re.compile(r"(?<![A-Za-z0-9])v([0-9])(?![A-Za-z0-9])", re.IGNORECASE)
+
+# CD1, CD 1, Disc 2, Disk-3, CD 1 of 2
+_DISC_WORD_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:cd|disc|disk)[\s._-]*([1-9])"
+    r"(?:[\s._-]*(?:of|/)[\s._-]*([1-9]))?(?![0-9])",
+    re.IGNORECASE,
+)
+# 2CD, 2xCD, 3-Disc, 2 Vinyl, 2LP
+_MULTI_DISC_RE = re.compile(
+    r"(?<![A-Za-z0-9])([2-9]|1[0-9])[\s._-]*[xX]?[\s._-]*"
+    r"(?:cd|disc|disk|vinyl|lp)s?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# 1-01, 2-03: disc-track numbering
+_DISC_TRACK_RE = re.compile(r"(?<!\d)([1-9])-(\d{2})(?!\d)")
+# 12 tracks, 12-tracks, 9 songs
+_TRACK_COUNT_RE = re.compile(
+    r"(?<!\d)(\d{1,3})[\s._-]*(?:tracks?|songs?|tunes?)(?!\w)", re.IGNORECASE
+)
+
+_YEAR_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
+_BRACKET_RE = re.compile(r"[\(\[\{]([^\(\)\[\]\{\}]*)[\)\]\}]")
+
+_EDITION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Deluxe", re.compile(r"(?<![A-Za-z0-9])deluxe(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("Expanded", re.compile(r"(?<![A-Za-z0-9])expanded(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "Remastered",
+        re.compile(r"(?<![A-Za-z0-9])remaster(?:ed)?(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    (
+        "Anniversary",
+        re.compile(r"(?<![A-Za-z0-9])anniversary(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    ("Mono", re.compile(r"(?<![A-Za-z0-9])mono(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("Stereo", re.compile(r"(?<![A-Za-z0-9])stereo(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("Live", re.compile(r"(?<![A-Za-z0-9])live(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("Bootleg", re.compile(r"(?<![A-Za-z0-9])bootleg(?![A-Za-z0-9])", re.IGNORECASE)),
+    ("Demo", re.compile(r"(?<![A-Za-z0-9])demos?(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "Instrumental",
+        re.compile(r"(?<![A-Za-z0-9])instrumentals?(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    ("Karaoke", re.compile(r"(?<![A-Za-z0-9])karaoke(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "Soundtrack",
+        re.compile(r"(?<![A-Za-z0-9])(?:soundtrack|ost)(?![A-Za-z0-9])", re.IGNORECASE),
+    ),
+    ("Score", re.compile(r"(?<![A-Za-z0-9])scores?(?![A-Za-z0-9])", re.IGNORECASE)),
+)
+
+# A trailing edition phrase is stripped from the album title, but only when it
+# is unambiguously an edition.  ``Live at Wembley`` therefore survives as part
+# of the album while a trailing ``Live`` is treated as the edition tag.
+_EDITION_TAIL_RE = re.compile(
+    r"""(?:[\s\-–—_.:,]+|^)
+    (?:
+        (?:\d+(?:st|nd|rd|th)[\s._-]+)?anniversary(?:[\s._-]+edition)?
+      | (?:super[\s._-]+|special[\s._-]+|limited[\s._-]+|collector'?s?[\s._-]+)?deluxe(?:[\s._-]+edition)?
+      | expanded(?:[\s._-]+edition)?
+      | remaster(?:ed)?(?:[\s._-]+edition)?
+      | special(?:[\s._-]+edition)?
+      | limited(?:[\s._-]+edition)?
+      | collector'?s?(?:[\s._-]+edition)?
+      | bonus(?:[\s._-]+(?:tracks?|disc))?
+      | mono(?:[\s._-]+version)?
+      | stereo(?:[\s._-]+version)?
+      | live(?:[\s._-]+(?:album|edition|version))?
+      | bootleg
+      | demos?
+      | instrumentals?
+      | karaoke(?:[\s._-]+version)?
+      | soundtrack
+      | ost
+      | score
+      | reissue
+      | version
+      | edition
+    )\s*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+# Words that make a bracketed group pure release metadata.  Used only after
+# the technical patterns have been removed from the group's contents.
+_INFO_FILLER_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:edition|version|versions|lossless|hires|hi|res|high|"
+    r"resolution|digital|download|rip|proper|repack|retail|scene|bit|bits|"
+    r"khz|hz|kbps|kbit|of|and|the|original|motion|picture|soundtrack|ost|"
+    r"bonus|track|tracks|disc|disk|cd|vol|volume|deluxe|expanded|remaster|"
+    r"remastered|anniversary|mono|stereo|live|bootleg|demo|instrumental|"
+    r"karaoke|score|reissue|special|limited|collector'?s?)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+# Bitrates worth recognising without an explicit unit when a title already
+# names MP3.  192 is handled separately for FLAC, where it means a sample rate.
+_BARE_BITRATES = frozenset(
+    {32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320}
+)
+# Values that cannot be confused with a common sample rate when the codec is
+# absent.  48/96/192 stay context-dependent.
+_UNAMBIGUOUS_BARE_BITRATES = _BARE_BITRATES - {48, 96, 192}
+_BARE_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9.])(\d{2,3})(?![\d.A-Za-z])"
+    r"(?!\s*(?:bit|bits|khz|hz|kbps|kbit))",
+    re.IGNORECASE,
+)
+
+# Strong non-music signals.  ``Blu-ray`` alone is deliberately absent: it is
+# also a legitimate music medium.  Resolution, video codecs, rips and TV
+# numbering are unambiguous.
+_VIDEO_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|uhd|x264|x265|h\.?264|"
+    r"h\.?265|hevc|avc|xvid|divx|bdrip|brrip|dvdrip|hdrip|webrip|camrip|"
+    r"telesync|remux|mkv|mp4)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_TV_RE = re.compile(r"(?<![A-Za-z0-9])s\d{1,2}e\d{1,2}(?![A-Za-z0-9])", re.IGNORECASE)
+_GAME_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:skidrow|fitgirl|razor1911|hoodlum|elamigos|repack|"
+    r"ps4|ps5|xbox|nintendo)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_VIDEO_SCENE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:blu[\s._-]?ray|bdrip|brrip|dvdrip|webrip|hdtv)"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_SOFTWARE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:adobe|photoshop|illustrator|indesign|microsoft|"
+    r"matlab|autocad|coreldraw|sketchup|keygen|x64|x86)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# Words that are also ordinary music vocabulary ("Crack the Skye", "Switch",
+# "Windows", "Empress").  On their own they must not override a release that
+# is shaped and tagged like music; they only flag a title when nothing else
+# identifies it as an audio release.
+_AMBIGUOUS_TITLE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:4k|avi|codex|plaza|empress|reloaded|gog|switch|"
+    r"office|windows|serial|crack|license|installer)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# The spaced separator is what makes "Artist - Album" a release shape; dotted
+# scene names ("Movie.Name.2019") intentionally do not match.
+_MUSIC_SEPARATOR_RE = re.compile(r"\s+-\s+|\s*[–—]\s*")
+_CATEGORY_NON_MUSIC_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:movie|movies|film|video|tv|television|game|games|"
+    r"console|software|application|applications|book|books|ebook|ebooks|xxx|"
+    r"adult)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+_EDITIONS = {name for name, _ in _EDITION_PATTERNS}
+_EDITIONS_CASEFOLD = {name.casefold() for name in _EDITIONS}
+
+# All separator-bearing technical patterns.  A scene name is tokenised only
+# after these are blanked out, so ``WEB-DL`` and ``16-44`` do not turn into
+# two album words.
+_SCENE_REMOVE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    *(pattern for _, pattern in _FORMATS),
+    _DEPTH_RATE_RE,
+    _BIT_DEPTH_RE,
+    _SAMPLE_RATE_RE,
+    _BITRATE_RE,
+    _VBR_RE,
+    _MULTI_DISC_RE,
+    _DISC_WORD_RE,
+    _DISC_TRACK_RE,
+    _TRACK_COUNT_RE,
+    *(pattern for _, pattern in _MEDIA),
+)
+
+
+# ---------------------------------------------------------------------------
+# Value object
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedRelease:
+    """What a release title claims, with no guessed fields.
+
+    ``sample_rate`` is in kHz, matching the quality ladder's 48/96
+    thresholds.  ``editions`` holds canonical tags;
+    ``edition`` is the human-readable join of them.  ``title`` is an alias for
+    ``album`` because a single-track release's album field is its title.
+    """
+
+    raw_title: str = ""
+    artist: str | None = None
+    album: str | None = None
+    year: int | None = None
+    editions: tuple[str, ...] = ()
+    media: str | None = None
+    format: str | None = None
+    bitrate: int | None = None
+    bitrate_mode: str | None = None
+    bit_depth: int | None = None
+    sample_rate: float | None = None
+    disc_count: int | None = None
+    disc_number: int | None = None
+    track_count: int | None = None
+    track_number: int | None = None
+    group: str | None = None
+    various_artists: bool = False
+    not_music: bool = False
+    quality: Quality | None = None
+    confidence: float = 0.0
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def title(self) -> str | None:
+        """The album/title field under the name a caller may expect."""
+        return self.album
+
+    @property
+    def edition(self) -> str | None:
+        """All edition tags as one display string, or ``None``."""
+        return " / ".join(self.editions) or None
+
+    @property
+    def is_music(self) -> bool:
+        return not self.not_music
+
+    def as_dict(self) -> dict[str, Any]:
+        """JSON-safe representation for ``Release.parsed``."""
+        return {
+            "raw_title": self.raw_title,
+            "artist": self.artist,
+            "album": self.album,
+            "year": self.year,
+            "editions": list(self.editions),
+            "media": self.media,
+            "format": self.format,
+            "bitrate": self.bitrate,
+            "bitrate_mode": self.bitrate_mode,
+            "bit_depth": self.bit_depth,
+            "sample_rate": self.sample_rate,
+            "disc_count": self.disc_count,
+            "disc_number": self.disc_number,
+            "track_count": self.track_count,
+            "track_number": self.track_number,
+            "group": self.group,
+            "various_artists": self.various_artists,
+            "not_music": self.not_music,
+            "quality": None if self.quality is None else int(self.quality),
+            "confidence": self.confidence,
+            "warnings": list(self.warnings),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+
+def parse_release(title: str, release: Release | None = None) -> ParsedRelease:
+    """Parse ``title`` (and optionally a Torznab ``release``) without I/O.
+
+    ``release`` contributes category hints only.  A title that says ``FLAC``
+    always wins over a lossy category.  The function never raises: malformed
+    or arbitrary text yields a low-confidence result with the fields it could
+    not find left as ``None``.
+    """
+    try:
+        return _parse_release(title, release)
+    except Exception:
+        # Last-resort safety net.  A parser failure must never abort a search;
+        # the release simply ranks at the bottom.
+        return ParsedRelease(
+            raw_title=_coerce_title(title),
+            confidence=0.0,
+            warnings=("parse_error",),
+        )
+
+
+def classify_quality(parsed: ParsedRelease) -> Quality | None:
+    """Map parsed format/specs onto the quality ladder.
+
+    Only fully-specified FLAC and any MP3 get a tier.  Unknown FLAC specs and
+    every other format return ``None`` so post-download probing decides.
+    """
+    if parsed.not_music:
+        return None
+
+    fmt = (parsed.format or "").upper()
+    if fmt == "MP3":
+        return Quality.LOSSY
+    if fmt != "FLAC":
+        return None
+
+    depth = parsed.bit_depth
+    rate = parsed.sample_rate
+    if depth is None or rate is None or rate <= 0:
+        return None
+    if depth == 16 and rate <= 48:
+        return Quality.CD
+    if depth > 16 and rate <= 96:
+        return Quality.HIRES_96
+    if depth > 16 and rate > 96:
+        return Quality.HIRES_192
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Implementation
+# ---------------------------------------------------------------------------
+
+
+def _parse_release(title: str, release: Release | None) -> ParsedRelease:
+    raw = _normalize_spaces(_coerce_title(title))
+    if not raw and release is not None:
+        raw = _normalize_spaces(_coerce_title(getattr(release, "title", "")))
+    if not raw:
+        return ParsedRelease(warnings=("empty_title",), confidence=0.0)
+
+    categories = _categories_of(release)
+    not_music = _is_not_music(raw, categories)
+
+    fmt = _extract_format(raw)
+    media = _extract_media(raw)
+    year = _extract_year(raw)
+    editions = _extract_editions(raw)
+    bitrate, bitrate_mode = _extract_bitrate(raw, fmt)
+    bit_depth, sample_rate = _extract_audio_specs(raw, fmt)
+    (
+        disc_count,
+        disc_number,
+        track_count,
+        track_number,
+    ) = _extract_disc_and_track(raw)
+    various_artists = _is_various_artists(raw)
+    group = _extract_group(raw)
+    artist, album = _split_artist_album(raw, year=year, group=group)
+
+    parsed = ParsedRelease(
+        raw_title=raw,
+        artist=artist,
+        album=album,
+        year=year,
+        editions=editions,
+        media=media,
+        format=fmt,
+        bitrate=bitrate,
+        bitrate_mode=bitrate_mode,
+        bit_depth=bit_depth,
+        sample_rate=sample_rate,
+        disc_count=disc_count,
+        disc_number=disc_number,
+        track_count=track_count,
+        track_number=track_number,
+        group=group,
+        various_artists=various_artists,
+        not_music=not_music,
+    )
+    parsed = replace(parsed, quality=classify_quality(parsed))
+    parsed = replace(
+        parsed,
+        warnings=_warnings(parsed, raw),
+        confidence=_confidence(parsed),
+    )
+    return parsed
+
+
+def _coerce_title(title: Any) -> str:
+    if isinstance(title, str):
+        return title
+    if title is None:
+        return ""
+    try:
+        return str(title)
+    except Exception:
+        return ""
+
+
+def _normalize_spaces(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _categories_of(release: Release | None) -> tuple[str, ...]:
+    if release is None:
+        return ()
+    try:
+        values = getattr(release, "categories", ()) or ()
+        return tuple(str(value) for value in values)
+    except Exception:
+        return ()
+
+
+# -- field extraction --------------------------------------------------------
+
+
+def _extract_format(raw: str) -> str | None:
+    for name, pattern in _FORMATS:
+        if pattern.search(raw):
+            return name
+    return None
+
+
+def _extract_media(raw: str) -> str | None:
+    for name, pattern in _MEDIA:
+        match = pattern.search(raw)
+        if match is None:
+            continue
+        if name == "CD" and re.search(r"\d[\s._-]*$", raw[: match.start()]):
+            # 2-CD / 2xCD are disc-count markers; they do not prove the
+            # release medium is CD (and must never turn CD1 into CD).
+            continue
+        return name
+    return None
+
+
+def _extract_year(raw: str) -> int | None:
+    # Parenthesised/bracketed years win; the first is the album's year even
+    # when a later bracket says "2011 Remaster".
+    bracket_years = []
+    for match in _BRACKET_RE.finditer(raw):
+        year_match = _YEAR_RE.search(match.group(1))
+        if year_match:
+            bracket_years.append(int(year_match.group(1)))
+    if bracket_years:
+        return bracket_years[0]
+
+    # Scene-style year: a separator, not merely a space, delimits it.
+    for match in _YEAR_RE.finditer(raw):
+        before = raw[match.start() - 1] if match.start() else ""
+        after = raw[match.end()] if match.end() < len(raw) else ""
+        if before in ("-", ".", "_") or after in ("-", ".", "_"):
+            return int(match.group(1))
+
+    # Space-delimited year in a title that also names technical metadata or a
+    # scene group is the common "Artist - Album 2019 FLAC" /
+    # "Artist - Album - 2019 - GROUP" shape.  A bare album number is left
+    # alone otherwise.  A year that is the whole album title ("Taylor Swift -
+    # 1989") or part of the artist name ("The 1975") is never metadata.
+    if _has_technical_token(raw) or _extract_group(raw) is not None:
+        for match in reversed(list(_YEAR_RE.finditer(raw))):
+            if _year_is_release_metadata(raw, match):
+                return int(match.group(1))
+    return None
+
+
+def _year_is_release_metadata(raw: str, match: re.Match[str]) -> bool:
+    """Whether this year occurrence is release metadata rather than a title.
+
+    The check runs before the year is stripped, so it can look at the segment
+    the year lives in.  A year inside the leading ``Artist`` segment belongs to
+    the performer's name; a year that is the entire album segment belongs to
+    the album title.  Edition/bracket/technical text around it is metadata.
+    """
+    separator = _MUSIC_SEPARATOR_RE.search(raw)
+    if separator is not None and match.start() < separator.end():
+        return False
+
+    album = raw[separator.end() :] if separator is not None else raw
+    residue = _BRACKET_RE.sub(" ", album)
+    residue = _strip_info_tokens(residue)
+    residue = re.sub(rf"(?<!\d){match.group(1)}(?!\d)", " ", residue)
+    return bool(residue.strip(" -–—_.:,"))
+
+
+
+def _extract_editions(raw: str) -> tuple[str, ...]:
+    return tuple(name for name, pattern in _EDITION_PATTERNS if pattern.search(raw))
+
+
+def _extract_bitrate(raw: str, fmt: str | None) -> tuple[int | None, str | None]:
+    match = _BITRATE_RE.search(raw)
+    if match:
+        return int(match.group(1)), None
+
+    vbr = _VBR_RE.search(raw)
+    if vbr:
+        return None, f"V{vbr.group(1)}"
+
+    # "MP3 320", "MP3 128", "MP3 192" without the kbps suffix.  Without a
+    # codec, only a bracketed unambiguous number is trusted: a bare number in
+    # a software version such as "x64" is not a bitrate.
+    if fmt == "MP3":
+        candidates = list(_BARE_NUMBER_RE.finditer(raw))
+    elif fmt is None:
+        candidates = []
+        for group in _BRACKET_RE.finditer(raw):
+            candidates.extend(_BARE_NUMBER_RE.finditer(group.group(1)))
+    else:
+        candidates = []
+    allowed = _BARE_BITRATES if fmt == "MP3" else _UNAMBIGUOUS_BARE_BITRATES
+    for candidate in candidates:
+        value = int(candidate.group(1))
+        if value in allowed:
+            return value, None
+    return None, None
+
+
+def _extract_audio_specs(
+    raw: str, fmt: str | None
+) -> tuple[int | None, float | None]:
+    bit_depth: int | None = None
+    sample_rate: float | None = None
+
+    depth_rate = None
+    for match in _DEPTH_RATE_RE.finditer(raw):
+        depth_rate = match
+    if depth_rate is not None:
+        bit_depth = int(depth_rate.group(1))
+        sample_rate = float(depth_rate.group(2))
+    else:
+        depth_match = _BIT_DEPTH_RE.search(raw)
+        if depth_match:
+            bit_depth = int(depth_match.group(1))
+        rate_match = _SAMPLE_RATE_RE.search(raw)
+        if rate_match:
+            sample_rate = float(rate_match.group(1))
+
+    # A bare 192/96 in a FLAC title is a sample rate.  In an MP3 title the
+    # same number is a bitrate, which _extract_bitrate owns.
+    if sample_rate is None and fmt == "FLAC":
+        for token in ("384", "352.8", "192", "176.4", "96", "88.2", "48", "44.1"):
+            if re.search(
+                rf"(?<![\d.]){re.escape(token)}(?![\d.])", raw
+            ):
+                sample_rate = float(token)
+                break
+
+    if bit_depth not in (16, 24, 32):
+        bit_depth = None
+    if sample_rate is not None and not (8 <= sample_rate <= 768):
+        sample_rate = None
+    return bit_depth, sample_rate
+
+
+def _extract_disc_and_track(
+    raw: str,
+) -> tuple[int | None, int | None, int | None, int | None]:
+    disc_count: int | None = None
+    disc_number: int | None = None
+    track_count: int | None = None
+    track_number: int | None = None
+
+    disc_match = _DISC_WORD_RE.search(raw)
+    if disc_match:
+        disc_number = int(disc_match.group(1))
+        if disc_match.group(2):
+            disc_count = int(disc_match.group(2))
+
+    multi_match = _MULTI_DISC_RE.search(raw)
+    if multi_match:
+        count = int(multi_match.group(1))
+        disc_count = max(disc_count or 0, count) or None
+
+    disc_track = _DISC_TRACK_RE.search(raw)
+    if disc_track:
+        if disc_number is None:
+            disc_number = int(disc_track.group(1))
+        if track_number is None:
+            track_number = int(disc_track.group(2))
+
+    count_match = _TRACK_COUNT_RE.search(raw)
+    if count_match:
+        track_count = int(count_match.group(1))
+
+    return disc_count, disc_number, track_count, track_number
+
+
+def _is_various_artists(raw: str) -> bool:
+    if re.match(
+        r"(?i)^\s*(?:va|v\.a\.|various artists)\s*(?:[-–—]|$)", raw
+    ):
+        return True
+    return bool(
+        re.search(r"(?i)(?<![A-Za-z0-9])various artists(?![A-Za-z0-9])", raw)
+    )
+
+
+def _extract_group(raw: str) -> str | None:
+    """Return the scene group after a year, when one is unambiguous."""
+    last: re.Match[str] | None = None
+    for match in re.finditer(
+        r"(?<!\d)(?:19\d{2}|20\d{2})(?P<after>[-._\s].*)$", raw
+    ):
+        last = match
+    if last is None:
+        return None
+    for token in reversed(
+        re.findall(r"[A-Za-z][A-Za-z0-9]*", last.group("after"))
+    ):
+        if (
+            2 <= len(token) <= 20
+            and token.isupper()
+            and token.casefold() not in _EDITIONS_CASEFOLD
+            and not _INFO_FILLER_RE.fullmatch(token)
+            and not _is_technical_token(token)
+        ):
+            return token
+    return None
+
+
+def _is_not_music(raw: str, categories: tuple[str, ...]) -> bool:
+    if (
+        _VIDEO_RE.search(raw)
+        or _TV_RE.search(raw)
+        or _GAME_RE.search(raw)
+        or _SOFTWARE_RE.search(raw)
+    ):
+        return True
+    # A single ambiguous title word is not proof: "Mastodon - Crack the Skye"
+    # and "INXS - Switch" are music.  Only let those words decide when the
+    # title has neither a music-release shape nor an audio signal to defend
+    # itself with.
+    if _AMBIGUOUS_TITLE_RE.search(raw) and not _looks_like_music_release(raw):
+        return True
+    # A dotted scene name that names a video rip but no audio codec is a
+    # video release.  Keeping the check conditional is what protects a music
+    # release such as "Artist - Album (2019) [Blu-ray]".
+    if _VIDEO_SCENE_RE.search(raw) and _extract_format(raw) is None and re.search(
+        r"[._]", raw
+    ):
+        return True
+    joined = " ".join(categories)
+    if _CATEGORY_NON_MUSIC_RE.search(joined) and not _has_audio_signal(raw):
+        return True
+    return False
+
+
+def _looks_like_music_release(raw: str) -> bool:
+    """Whether ``raw`` is shaped like an audio release, not a scene rip.
+
+    Ambiguous keywords are only decisive when this is false.  A spaced
+    ``Artist - Album`` separator plus either an audio format/spec token or a
+    bracketed year is the shape the parser's own documentation promises.
+    """
+    if _MUSIC_SEPARATOR_RE.search(raw) is None:
+        return False
+    return _has_audio_signal(raw) or _extract_year(raw) is not None
+
+
+
+def _has_audio_signal(raw: str) -> bool:
+    return (
+        _extract_format(raw) is not None
+        or _extract_media(raw) is not None
+        or _DEPTH_RATE_RE.search(raw) is not None
+        or _BIT_DEPTH_RE.search(raw) is not None
+        or _SAMPLE_RATE_RE.search(raw) is not None
+        or _BITRATE_RE.search(raw) is not None
+        or _VBR_RE.search(raw) is not None
+    )
+
+
+# -- artist/album split ------------------------------------------------------
+
+
+def _split_artist_album(
+    raw: str, *, year: int | None, group: str | None
+) -> tuple[str | None, str | None]:
+    core = _remove_info_brackets(raw)
+    core = _clean_piece(core)
+    if not core:
+        return None, None
+
+    if _looks_scene(core):
+        scene = _parse_scene(core)
+        if scene is not None:
+            return scene
+
+    cleaned = _strip_info_tokens(core, year=year, remove_year=False)
+    if group:
+        cleaned = re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(group)}(?![A-Za-z0-9])", " ", cleaned
+        )
+        cleaned = _strip_info_tokens(cleaned, year=year, remove_year=False)
+    cleaned = _clean_piece(cleaned)
+    if not cleaned:
+        return None, None
+
+    separator = _MUSIC_SEPARATOR_RE.search(cleaned)
+    if separator:
+        artist = _clean_piece(cleaned[: separator.start()])
+        album = _clean_piece(cleaned[separator.end() :])
+        album = _clean_piece(
+            _strip_info_tokens(album, year=year, remove_year=True)
+        )
+        return artist, album
+
+    # No reliable performer separator: keep the whole string as the album
+    # rather than inventing an artist.
+    album = _clean_piece(_strip_info_tokens(cleaned, year=year, remove_year=True))
+    return None, album
+
+
+def _looks_scene(text: str) -> bool:
+    if re.search(r"\s+-\s+|\s*[–—]\s*", text):
+        return False
+    if re.search(r"[-._](?:19|20)\d{2}(?=$|[-._\s])", text):
+        return True
+    if _has_technical_token(text) and re.search(
+        r"[._]|[A-Za-z0-9]-[A-Za-z0-9]", text
+    ):
+        return True
+    return False
+
+
+def _parse_scene(core: str) -> tuple[str | None, str | None] | None:
+    protected = core
+    for pattern in _SCENE_REMOVE_PATTERNS:
+        protected = pattern.sub(" ", protected)
+    parts = [
+        part
+        for part in _scene_tokens(protected)
+        if part and not _is_technical_token(part)
+    ]
+    if not parts:
+        return None
+
+    year_index = next(
+        (index for index, part in enumerate(parts) if _is_year_token(part)), None
+    )
+    if year_index is None:
+        head = parts
+    else:
+        head = parts[:year_index]
+    if not head:
+        return None
+    if len(head) == 1 and " " in head[0]:
+        # Dots/underscores inside one hyphen-delimited field are usually the
+        # artist/album boundary: "Artist.Album-2019" -> "Artist", "Album".
+        first, rest = head[0].split(" ", 1)
+        head = [first, rest]
+
+    artist = _clean_piece(head[0])
+    album = _clean_piece(" ".join(head[1:])) if len(head) > 1 else None
+    if album:
+        album = _clean_piece(_strip_info_tokens(album))
+    return artist, album
+
+
+def _scene_tokens(text: str) -> list[str]:
+    """Tokenise a scene name without losing spaces inside a field.
+
+    When a hyphen delimits the year, hyphens are the field separators and
+    dots/underscores inside a field are word separators:
+    ``Daft_Punk-Discovery-2001-GROUP`` -> ``Daft Punk`` / ``Discovery``.
+    Otherwise every scene separator is a boundary.
+    """
+    if re.search(r"-(?:19|20)\d{2}(?=$|[-._\s])", text):
+        fields = [
+            re.sub(r"[._]+", " ", field).strip()
+            for field in re.split(r"-", text)
+        ]
+        return [field for field in fields if field]
+    return [part for part in re.split(r"[\s._\-–—]+", text) if part]
+
+
+def _is_year_token(token: str) -> bool:
+    return bool(re.fullmatch(r"(?:19|20)\d{2}", token))
+
+
+def _remove_info_brackets(raw: str) -> str:
+    text = raw
+    for _ in range(4):
+        updated = _BRACKET_RE.sub(
+            lambda match: " " if _bracket_is_info(match.group(1)) else match.group(0),
+            text,
+        )
+        if updated == text:
+            break
+        text = updated
+    return text
+
+
+def _bracket_is_info(content: str) -> bool:
+    text = _YEAR_RE.sub(" ", content)
+    text = _strip_info_tokens(text)
+    text = _INFO_FILLER_RE.sub(" ", text)
+    text = re.sub(r"\d+(?:st|nd|rd|th)", " ", text, flags=re.IGNORECASE)
+    # A bracket that is only a bare bitrate, e.g. [320], is metadata too.
+    if text.strip() and re.fullmatch(
+        r"[\s._-]*(?:320|256|224|192|160|128|112|96|80|64|48|40|32)[\s._-]*",
+        text,
+    ):
+        return True
+    return not re.sub(r"[\W_]+", "", text, flags=re.UNICODE)
+
+
+def _strip_info_tokens(
+    text: str,
+    *,
+    year: int | None = None,
+    remove_year: bool = False,
+    strip_editions: bool = True,
+) -> str:
+    cleaned = text
+    for _, pattern in _FORMATS:
+        cleaned = pattern.sub(" ", cleaned)
+    cleaned = _DEPTH_RATE_RE.sub(" ", cleaned)
+    cleaned = _BIT_DEPTH_RE.sub(" ", cleaned)
+    cleaned = _SAMPLE_RATE_RE.sub(" ", cleaned)
+    cleaned = _BITRATE_RE.sub(" ", cleaned)
+    cleaned = _VBR_RE.sub(" ", cleaned)
+    cleaned = _MULTI_DISC_RE.sub(" ", cleaned)
+    cleaned = _DISC_WORD_RE.sub(" ", cleaned)
+    cleaned = _DISC_TRACK_RE.sub(" ", cleaned)
+    cleaned = _TRACK_COUNT_RE.sub(" ", cleaned)
+    for _, pattern in _MEDIA:
+        cleaned = pattern.sub(" ", cleaned)
+
+    if remove_year and year is not None:
+        candidate = re.sub(rf"(?<!\d){year}(?!\d)", " ", cleaned)
+        # Never erase a title that *is* the year ("Album 1984").
+        if candidate.strip(" -–—_.:,"):
+            cleaned = candidate
+
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"\s*[-–—]\s*$", "", cleaned)
+    cleaned = cleaned.strip(" -–—_.:,")
+    if strip_editions:
+        cleaned = _strip_edition_tail(cleaned)
+    return cleaned
+
+
+def _strip_edition_tail(text: str) -> str:
+    cleaned = text
+    for _ in range(4):
+        updated = _EDITION_TAIL_RE.sub("", cleaned)
+        updated = updated.strip(" -–—_.:,")
+        if updated == cleaned:
+            break
+        cleaned = updated
+        if not cleaned:
+            break
+    return cleaned
+
+
+def _clean_piece(text: str | None) -> str | None:
+    if text is None:
+        return None
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    # Keep balanced groups intact: "1989 (Taylor's Version)" is an album
+    # title, not stray punctuation.  Only unmatched brackets are erased.
+    if not _brackets_balanced(cleaned):
+        cleaned = re.sub(r"[\(\)\[\]\{\}]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = cleaned.strip(" -–—_.:,;")
+    return cleaned or None
+
+
+def _brackets_balanced(text: str) -> bool:
+    stack: list[str] = []
+    closing = {")": "(", "]": "[", "}": "{"}
+    for char in text:
+        if char in "([{":
+            stack.append(char)
+        elif char in closing:
+            if not stack or stack.pop() != closing[char]:
+                return False
+    return not stack
+
+
+
+def _has_technical_token(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _SCENE_REMOVE_PATTERNS)
+
+
+def _is_technical_token(token: str) -> bool:
+    stripped = _strip_info_tokens(token, strip_editions=False)
+    if stripped != token.strip(" -–—_.:,"):
+        return True
+    # A bare LAME bitrate/sample number is metadata in a scene token stream.
+    if token.isdigit() and int(token) in _BARE_BITRATES:
+        return True
+    return not stripped
+
+
+# -- quality/warnings/confidence --------------------------------------------
+
+
+def _warnings(parsed: ParsedRelease, raw: str) -> tuple[str, ...]:
+    warnings: list[str] = []
+    if parsed.not_music:
+        warnings.append("not_music")
+    else:
+        if parsed.format is None:
+            warnings.append("unknown_format")
+            # The ticket's quality mapping says every non-FLAC/MP3 release is
+            # unsupported; a title with no codec is the extreme case.
+            warnings.append("unsupported_format")
+        elif parsed.format in _UNSUPPORTED_FORMATS:
+            warnings.append("unsupported_format")
+        elif parsed.format == "FLAC":
+            if parsed.bit_depth is None or parsed.sample_rate is None:
+                warnings.append("unknown_flac_spec")
+            elif parsed.quality is None:
+                warnings.append("non_standard_flac_spec")
+
+    if parsed.format == "MP3":
+        if parsed.bitrate is not None and parsed.bitrate <= 128:
+            warnings.append("low_bitrate")
+        elif parsed.bitrate_mode in {"V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9"}:
+            warnings.append("low_bitrate")
+
+    if _ambiguous_bare_rate(raw, parsed.format):
+        warnings.append("ambiguous_bitrate_or_sample_rate")
+
+    return tuple(dict.fromkeys(warnings))
+
+
+def _ambiguous_bare_rate(raw: str, fmt: str | None) -> bool:
+    if fmt is not None:
+        return False
+    if (
+        _SAMPLE_RATE_RE.search(raw)
+        or _DEPTH_RATE_RE.search(raw)
+        or _BITRATE_RE.search(raw)
+        or _VBR_RE.search(raw)
+    ):
+        return False
+    return bool(re.search(r"(?<![\d.])(?:96|192)(?![\d.])", raw))
+
+
+def _confidence(parsed: ParsedRelease) -> float:
+    if parsed.not_music:
+        return 0.1
+    score = 0.2
+    if parsed.artist:
+        score += 0.2
+    if parsed.album:
+        score += 0.15
+    if parsed.year is not None:
+        score += 0.1
+    if parsed.format:
+        score += 0.15
+    if parsed.quality is not None:
+        score += 0.15
+    if (
+        parsed.bit_depth is not None
+        or parsed.sample_rate is not None
+        or parsed.bitrate is not None
+    ):
+        score += 0.05
+    return round(min(score, 0.99), 2)
