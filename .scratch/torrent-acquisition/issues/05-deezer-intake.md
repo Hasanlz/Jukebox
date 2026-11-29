@@ -1,6 +1,6 @@
 # 05 — Deezer intake from public metadata
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/8
 Type: task
 Blocked by: 02
@@ -33,15 +33,15 @@ four item kinds with no ARL, no login and no subscription.
 
 ## Acceptance criteria
 
-- [ ] Deezer track/album/artist/playlist URLs resolve with no `DEEZER_ARL`.
-- [ ] An album with more than 25 tracks is fully collected.
-- [ ] An artist returns all albums across pages, and each album's tracks.
-- [ ] Playlist order and duplicate entries are preserved.
-- [ ] `year`, `disc_number`, `track_total`, `isrc`, and cover are populated
+- [x] Deezer track/album/artist/playlist URLs resolve with no `DEEZER_ARL`.
+- [x] An album with more than 25 tracks is fully collected.
+- [x] An artist returns all albums across pages, and each album's tracks.
+- [x] Playlist order and duplicate entries are preserved.
+- [x] `year`, `disc_number`, `track_total`, `isrc`, and cover are populated
       where the API provides them.
-- [ ] A 404/private playlist becomes a `metadata error` with the Deezer id.
-- [ ] Intake imports no decryption or streaming code.
-- [ ] Offline tests cover pagination and the four item kinds.
+- [x] A 404/private playlist becomes a `metadata error` with the Deezer id.
+- [x] Intake imports no decryption or streaming code.
+- [x] Offline tests cover pagination and the four item kinds.
 
 ## Notes
 
