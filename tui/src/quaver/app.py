@@ -454,7 +454,14 @@ class MainScreen(Screen):
     def _upsert_row(self, track: Track, state: str, note: str = "") -> None:
         assert self._queue_table is not None
         self._state[track.id] = state
-        values = (_GLYPHS.get(state, "?"), track.artist, track.title, track.album, "", note)
+        values = (
+            _GLYPHS.get(state, "?"),
+            track.artist,
+            track.title,
+            track.album or "",
+            "",
+            note,
+        )
         if track.id in self._row_ids:
             for column_key, value in zip(self._cols, values):
                 self._queue_table.update_cell(track.id, column_key, value)
@@ -929,7 +936,7 @@ class MainScreen(Screen):
                 "Match" if "spotify" in event.url.lower() else "Track",
                 track.title,
                 track.artist,
-                track.album,
+                track.album or "",
                 key=key,
             )
         for miss in event.unmatched:
@@ -1029,7 +1036,7 @@ class MainScreen(Screen):
         for track in event.tracks:
             key = f"track:{track.id}"
             self._results[key] = track
-            table.add_row("Track", track.title, track.artist, track.album, key=key)
+            table.add_row("Track", track.title, track.artist, track.album or "", key=key)
         for album in event.albums:
             key = f"album:{album.id}"
             self._results[key] = album

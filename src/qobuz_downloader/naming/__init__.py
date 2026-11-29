@@ -28,7 +28,7 @@ class Naming:
     def path_for(self, track: Track, extension: str = ".flac") -> Path:
         values = {
             "artist": _clean(track.artist),
-            "album": _clean(track.album),
+            "album": _clean(track.album or ""),
             "collection": _clean(track.collection or ""),
             "title": _clean(track.title),
             "tracknumber": _tracknumber(track),

@@ -24,7 +24,7 @@ class LrcLib(LyricsSource):
                     {
                         "artist_name": track.artist,
                         "track_name": track.title,
-                        "album_name": track.album,
+                        "album_name": track.album or "",
                         "duration": track.duration_seconds,
                     }
                 )

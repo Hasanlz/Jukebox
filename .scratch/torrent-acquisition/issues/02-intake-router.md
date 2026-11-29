@@ -1,6 +1,6 @@
 # 02 — URL intake router and metadata contract
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/5
 Type: task
 Blocked by: 01
@@ -53,21 +53,21 @@ no subscription, and produces the normalized objects the torrent planner needs.
 
 ## Acceptance criteria
 
-- [ ] A single `collect()` call accepts a mixed list of Spotify, Qobuz, Deezer
+- [x] A single `collect()` call accepts a mixed list of Spotify, Qobuz, Deezer
       and Tidal track/album/artist/playlist URLs.
-- [ ] All 16 platform × kind combinations route to the right adapter method.
-- [ ] Locale-prefixed and short/share URLs resolve to the same item as their
+- [x] All 16 platform × kind combinations route to the right adapter method.
+- [x] Locale-prefixed and short/share URLs resolve to the same item as their
       canonical URL.
-- [ ] An artist URL expands to albums, and each track carries its album,
+- [x] An artist URL expands to albums, and each track carries its album,
       album artist, disc and track number.
-- [ ] A playlist with a repeated track returns both entries in order.
-- [ ] A playlist entry whose platform exposes album metadata carries it; a
+- [x] A playlist with a repeated track returns both entries in order.
+- [x] A playlist entry whose platform exposes album metadata carries it; a
       missing album is a nullable field, never an empty-string sentinel.
-- [ ] A failing URL records a `metadata error` reason and the remaining URLs
+- [x] A failing URL records a `metadata error` reason and the remaining URLs
       still resolve.
-- [ ] No intake code imports or calls `stream`, `qualities`, `has_login`,
+- [x] No intake code imports or calls `stream`, `qualities`, `has_login`,
       `ensure_login`, `DEEZER_ARL`, or any Qobuz/Tidal credential path.
-- [ ] Tests use only captured fixtures; no live requests.
+- [x] Tests use only captured fixtures; no live requests.
 
 ## Notes
 

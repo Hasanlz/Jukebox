@@ -523,7 +523,7 @@ class SqliteQueue(Queue):
                         track.id,
                         track.title,
                         track.artist,
-                        track.album,
+                        track.album or "",
                         track.track_number,
                         track.duration_seconds,
                         Status.PENDING.name,
