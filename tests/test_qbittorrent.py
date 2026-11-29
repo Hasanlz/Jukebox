@@ -779,6 +779,26 @@ def test_info_hash_from_torrent_is_sha1_of_the_info_dictionary():
     assert info_hash_from_torrent(b"d4:info4:abcd") is None
 
 
+def test_info_hash_from_torrent_rejects_deeply_nested_bencode():
+    # Regression for #26: the recursive parser used to exhaust Python's own
+    # recursion limit and raise RecursionError instead of returning None.
+    data = b"d4:info" + b"d" * 1_000
+
+    assert info_hash_from_torrent(data) is None
+    assert _torrent_name(data) is None
+
+
+def test_info_hash_from_torrent_accepts_reasonable_nesting():
+    nested = b"i0e"
+    for _ in range(32):
+        nested = b"d1:n" + nested + b"e"
+    info = b"d4:name5:Album7:padding" + nested + b"e"
+    data = b"d4:info" + info + b"e"
+
+    assert info_hash_from_torrent(data) == hashlib.sha1(info).hexdigest()
+    assert _torrent_name(data) == "Album"
+
+
 # ---------------------------------------------------------------------------
 # Adding
 # ---------------------------------------------------------------------------
@@ -868,6 +888,21 @@ def test_add_torrent_file_uploads_multipart_bytes(fake):
     assert fields["category"] == "music"
     assert fake.torrents[expected]["name"] == "Uploaded Album"
     assert fake.torrents[expected]["category"] == "music"
+
+
+def test_add_rejects_a_deeply_nested_torrent_file_without_recursing(fake):
+    # Regression for #26: add() must raise its documented QBittorrentError,
+    # never leak a RecursionError from the bencode parser.
+    data = b"d4:info" + b"d" * 1_000
+    instance = QBittorrentClient(config(fake))
+    try:
+        with pytest.raises(QBittorrentError) as caught:
+            instance.add(TorrentSource.torrent_file(data))
+    finally:
+        instance.close()
+
+    assert "info hash" in str(caught.value)
+    assert not fake.uploaded_torrents
 
 
 def test_private_torrent_url_is_fetched_without_the_qbittorrent_cookie(fake):
