@@ -33,6 +33,7 @@ from qobuz_downloader.torrent._match import (
     search_queries,
 )
 from qobuz_downloader.torrent._import import (
+    ImportCancelled,
     ImportOptions,
     ImportReport,
     ImportStatus,
@@ -81,6 +82,7 @@ __all__ = [
     "ImportStatus",
     "ImportedTrack",
     "Importer",
+    "ImportCancelled",
     "IndexerError",
     "LibraryImporter",
     "LiveTorznab",

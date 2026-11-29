@@ -1,102 +1,235 @@
-"""Qobuz Downloader TUI — a Textual front end for qobuz-downloader."""
+"""Quaver — a Textual front end for the torrent acquisition backend.
+
+The TUI is a composition layer: URL intake, queue v2, Torznab search, release
+selection and import all come from :mod:`qobuz_downloader`.  Widgets render
+values and forward user intent; they never implement torrent logic of their
+own.
+
+There is no Qobuz login and no streaming.  Playback only ever opens a file
+that the importer (or an earlier release) already put on disk.
+"""
 
 from __future__ import annotations
 
 import os
 import signal
-import sqlite3
 import threading
+import tempfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
-from textual.containers import Container, Horizontal, Vertical
-from textual.message import Message
-from textual import events
+from textual.containers import Horizontal, Vertical
 from textual.css.query import NoMatches
-from textual.screen import ModalScreen, Screen
+from textual.message import Message
+from textual.screen import Screen
 from textual.widgets import (
     Button,
     DataTable,
     Footer,
     Header,
     Input,
-    Label,
     LoadingIndicator,
     ProgressBar,
     RichLog,
     Select,
     Static,
-    Switch,
     TabbedContent,
     TabPane,
 )
 
-from qobuz_downloader.domain import (
-    Album,
-    Matched,
-    Quality,
-    Track,
-    Unmatched,
-    UnmatchedTrack,
+from qobuz_downloader.deezer._metadata import DeezerMetadata
+from qobuz_downloader.domain import Album, Quality, Release, Track
+from qobuz_downloader.intake import (
+    IntakeItem,
+    MetadataPlatform,
+    collect,
+    occurrences_for,
 )
-import spotapi
-
-from qobuz_downloader.engine._source import ByteSource, HttpByteSource
 from qobuz_downloader.lyrics import LrcLib
-from qobuz_downloader.match import make_matcher
 from qobuz_downloader.naming import Naming
-from qobuz_downloader.queue import AddedReport, SqliteQueue
+from qobuz_downloader.qobuz.metadata import QobuzMetadata
+from qobuz_downloader.queue import SqliteQueue
+from qobuz_downloader.queue._model import (
+    Acquisition,
+    WantedOccurrence,
+    release_identity,
+)
+from qobuz_downloader.tidal.metadata import TidalMetadata
+from qobuz_downloader.torrent import (
+    ImportOptions,
+    IndexerError,
+    LibraryImporter,
+    LiveTorznab,
+    QBittorrentClient,
+    QBittorrentConfig,
+    choose,
+    plan,
+    redact,
+    search_queries,
+)
+from qobuz_downloader.torrent._match import CandidateCache, Selection
 
 from .holds import Holds
+from .indexer import ParsedIndexer
 from .input import SafeInput
-from .login import LoginFailed, LoginScreen, LoginSucceeded, credentials_from_env
+from .login import ServiceSettingsScreen
 from .net import normalize_proxy_env
-from .player import PlayerState, detect_player
+from .player import detect_player
+from .settings import (
+    Settings,
+    config_dir,
+    indexer_categories,
+    load as load_settings,
+    save as save_settings,
+)
 from .spectrum import Spectrum
-from .settings import Settings, config_dir, load as load_settings, save as save_settings
-from .worker import DownloadWorker, WorkerEvent, WorkerEventMessage
+from .worker import (
+    AcquisitionWorker,
+    RunControls,
+    WorkerEvent,
+    WorkerEventMessage,
+    WorkerServices,
+    retry_occurrences,
+)
 
 _UNSET = object()
 
 _QUALITY_OPTIONS = [
-    ("CD (16/44.1)", Quality.CD),
-    ("Hi-Res 96 (24/96)", Quality.HIRES_96),
-    ("Hi-Res 192 (24/192)", Quality.HIRES_192),
+    ("CD (16/44.1)", "cd"),
+    ("Hi-Res 96 (24/96)", "hires96"),
+    ("Hi-Res 192 (24/192)", "hires"),
 ]
-_QUALITY_KEYS = {"cd": Quality.CD, "hires96": Quality.HIRES_96, "hires": Quality.HIRES_192}
+_QUALITY_VALUES = {
+    "cd": Quality.CD,
+    "hires96": Quality.HIRES_96,
+    "hires": Quality.HIRES_192,
+}
+_PLATFORM_OPTIONS = [
+    ("Deezer", "deezer"),
+    ("Qobuz", "qobuz"),
+    ("Tidal", "tidal"),
+]
+
 _SEEK_WIDTH = 24
 _SPECTRUM_WIDTH = 24
 
 _GLYPHS = {
     "pending": "·",
-    "downloading": "⬇",
-    "paused": "⏸",
     "held": "⏸",
+    "searching": "⌕",
+    "downloading": "⬇",
+    "importing": "⇩",
     "complete": "✔",
     "failed": "✘",
+    "unmatched": "?",
 }
 
 
-def _collect(
-    qobuz, matcher, url: str
-) -> tuple[list[Track], list[UnmatchedTrack]]:
-    if "qobuz.com" in url:
-        return qobuz.tracks(qobuz.item(url)), []
-    result = matcher.match(url)
-    if isinstance(result, Unmatched):
-        return [], [UnmatchedTrack(title=url, artist="", reason=result.reason)]
-    return result.tracks, result.unmatched
+def _quality(name: str) -> Quality:
+    return _QUALITY_VALUES.get(name, Quality.HIRES_192)
 
 
-def _human_bytes(n: int) -> str:
+def _quality_name(quality: Quality) -> str:
+    return next(
+        (name for name, value in _QUALITY_VALUES.items() if value == quality),
+        "hires",
+    )
+
+
+def _quality_spec(quality: Quality | None) -> str:
+    if quality is Quality.HIRES_192:
+        return "24/192"
+    if quality is Quality.HIRES_96:
+        return "24/96"
+    if quality is Quality.CD:
+        return "16/44.1"
+    if quality is Quality.LOSSY:
+        return "MP3"
+    return "unknown"
+
+
+def _human_bytes(n: int | None) -> str:
+    if n is None:
+        return ""
     value = float(n)
     for unit in ("B", "KiB", "MiB", "GiB"):
         if value < 1024 or unit == "GiB":
             return f"{value:.1f} {unit}"
         value /= 1024
     return f"{value:.1f} GiB"
+
+
+def _human_speed(speed: int | None) -> str:
+    if not speed:
+        return ""
+    if speed >= 1_000_000:
+        return f"{speed / 1_000_000:.1f} MB/s"
+    if speed >= 1_000:
+        return f"{speed / 1_000:.0f} kB/s"
+    return f"{speed} B/s"
+
+
+def _release_spec(release: Release | None) -> str:
+    if release is None:
+        return ""
+    parsed = release.parsed or {}
+    fmt = parsed.get("format")
+    depth = parsed.get("bit_depth")
+    rate = parsed.get("sample_rate")
+    if fmt and depth and rate:
+        return f"{fmt} {int(depth)}/{float(rate):g}"
+    if fmt:
+        return f"{fmt} {_quality_spec(release.quality)}".strip()
+    return _quality_spec(release.quality)
+
+
+def _release_label(release: Release | None) -> str:
+    if release is None:
+        return ""
+    indexer = f" · {release.indexer}" if release.indexer else ""
+    return redact(f"{release.title}{indexer}")
+
+
+def _build_platforms() -> dict[str, MetadataPlatform]:
+    """The three metadata-only adapters used by the search tab."""
+
+    return {
+        "deezer": DeezerMetadata(),
+        "qobuz": QobuzMetadata(),
+        "tidal": TidalMetadata(),
+    }
+
+
+def _track_item(track: Track) -> IntakeItem:
+    platform = track.platform or "deezer"
+    return IntakeItem(
+        url="",
+        platform=platform,
+        kind="track",
+        native_id=track.native_id or track.id,
+        metadata=track,
+        tracks=[track],
+    )
+
+
+def _album_item(album: Album, tracks: list[Track]) -> IntakeItem:
+    platform = album.platform or "deezer"
+    return IntakeItem(
+        url="",
+        platform=platform,
+        kind="album",
+        native_id=album.native_id or album.id,
+        metadata=album,
+        tracks=tracks,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Messages
+# ---------------------------------------------------------------------------
 
 
 class Notice(Message):
@@ -107,123 +240,62 @@ class Notice(Message):
 
 
 class SearchResults(Message):
-    def __init__(self, tracks: list[Track], albums: list[Album]) -> None:
+    def __init__(self, query: str, platform: str, tracks, albums) -> None:
         super().__init__()
+        self.query = query
+        self.platform = platform
         self.tracks = tracks
         self.albums = albums
 
 
-class Ingested(Message):
-    def __init__(self, report: AddedReport, unmatched: list[UnmatchedTrack]) -> None:
-        super().__init__()
-        self.report = report
-        self.unmatched = unmatched
+@dataclass(slots=True)
+class PreviewRow:
+    kind: str  # item | acquisition | selected | rejected | unmatched
+    name: str
+    artist: str = ""
+    detail: str = ""
 
 
 class Previewed(Message):
-    def __init__(self, url: str, tracks: list[Track], unmatched: list[UnmatchedTrack]) -> None:
+    def __init__(
+        self,
+        url: str,
+        rows: list[PreviewRow],
+        occurrences: list[WantedOccurrence],
+        failures: list[str],
+    ) -> None:
         super().__init__()
         self.url = url
-        self.tracks = tracks
-        self.unmatched = unmatched
+        self.rows = rows
+        self.occurrences = occurrences
+        self.failures = failures
 
 
-class SettingsScreen(ModalScreen[tuple[str, str, bool] | None]):
-    CSS = """
-#settings-grid {
-    align: center middle;
-}
-
-#settings-box {
-    width: 64;
-    height: auto;
-    padding: 1 2;
-    border: round $accent;
-}
-
-.settings-title {
-    text-style: bold;
-    margin-bottom: 1;
-}
-
-#settings-box Input {
-    margin-bottom: 1;
-}
-
-.lyrics-row {
-    height: auto;
-    margin-bottom: 1;
-}
-
-.lyrics-label {
-    margin-left: 1;
-}
-
-.settings-buttons {
-    height: auto;
-}
-
-.settings-buttons Button {
-    margin-right: 1;
-}
-"""
-    BINDINGS = [("escape", "cancel", "Cancel")]
-
-    def __init__(self, settings: Settings) -> None:
+class Ingested(Message):
+    def __init__(self, added: int, skipped: int, message: str = "") -> None:
         super().__init__()
-        self._settings = settings
+        self.added = added
+        self.skipped = skipped
+        self.message = message
 
-    def compose(self) -> ComposeResult:
-        yield Container(
-            Vertical(
-                Static("Settings", classes="settings-title"),
-                Label("Directory template"),
-                SafeInput(value=self._settings.dir_template, id="dir-template"),
-                Label("File template"),
-                SafeInput(value=self._settings.file_template, id="file-template"),
-                Horizontal(
-                    Switch(value=self._settings.lyrics, id="lyrics"),
-                    Label("save .lrc lyrics", classes="lyrics-label"),
-                    classes="lyrics-row",
-                ),
-                Horizontal(
-                    Button("Save", variant="primary", id="save"),
-                    Button("Cancel", id="cancel"),
-                    classes="settings-buttons",
-                ),
-                id="settings-box",
-            ),
-            id="settings-grid",
-        )
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "save":
-            self.dismiss(
-                (
-                    self.query_one("#dir-template", Input).value.strip(),
-                    self.query_one("#file-template", Input).value.strip(),
-                    self.query_one("#lyrics", Switch).value,
-                )
-            )
-        else:
-            self.dismiss(None)
-
-    def action_cancel(self) -> None:
-        self.dismiss(None)
+# ---------------------------------------------------------------------------
+# Main screen
+# ---------------------------------------------------------------------------
 
 
 class MainScreen(Screen):
     BINDINGS = [
         ("ctrl+c", "app.quit", "Quit"),
         ("ctrl+q", "app.quit", "Quit"),
-        ("s", "toggle_pause", "Pause/Resume"),
+        ("s", "toggle_pause", "Pause/Resume queue"),
         ("r", "retry_failed", "Retry failed"),
         ("slash", "focus_search", "Search"),
         ("comma", "settings", "Settings"),
         ("space", "play_toggle", "Play/Pause"),
-        ("d", "download_row", "Download highlighted"),
-        ("h", "hold_row", "Hold/Resume track"),
-        ("enter", "row_action", "Play or Hold"),
+        ("d", "download_row", "Queue highlighted"),
+        ("h", "hold_row", "Hold/Resume"),
+        ("enter", "row_action", "Queue / Play / Hold"),
     ]
     CSS = """
 #top {
@@ -236,15 +308,23 @@ class MainScreen(Screen):
 }
 
 #quality {
-    width: 30;
+    width: 26;
 }
 
 #tabs {
     height: 1fr;
 }
 
-#search {
-    margin: 0 1;
+#search-row {
+    height: auto;
+}
+
+#spotlight {
+    width: 1fr;
+}
+
+#platform {
+    width: 18;
 }
 
 #results {
@@ -315,67 +395,92 @@ class MainScreen(Screen):
 
     def __init__(
         self,
-        qobuz,
-        matcher,
-        base_source: ByteSource,
+        settings: Settings,
+        platforms: Mapping[str, MetadataPlatform],
+        services: WorkerServices,
+        *,
+        services_factory: Callable[[Settings], WorkerServices],
         db_path: Path,
         root: Path,
-        naming: Naming,
-        lyrics,  # LyricsSource | None
-        quality: Quality,
-        settings: Settings,
         player=None,
+        runner_factory=None,
     ) -> None:
         super().__init__()
-        self._qobuz = qobuz
-        self._matcher = matcher
-        self._base_source = base_source
+        self._settings = settings
+        self._platforms = platforms
+        self._services = services
+        self._services_factory = services_factory
         self._db_path = db_path
         self._root = root
-        self._naming = naming
-        self._lyrics = lyrics
-        self._preferred_quality = quality
-        self._settings = settings
-        self._searching = 0
-        self._preview_cache: list[Track] = []
-        self._current_id: str | None = None
-        self._results: dict[str, Track | Album] = {}
-        self._cols: tuple = ()
-        self._queue_table: DataTable | None = None
-        self._holds = Holds(db_path)
         self._player = player if player is not None else detect_player()
         self._spectrum = Spectrum()
-        self._highlight_track: Track | None = None
-        self._playing_id: str | None = None
-        self._state: dict[str, str] = {}
-        self._row_ids: set[str] = set()
-        self._worker: DownloadWorker | None = None
+        self._runner_factory = runner_factory
+        self._holds = Holds(db_path)
+        self._worker: AcquisitionWorker | None = None
+        self._controls: RunControls | None = None
+
+        self._cols: tuple = ()
+        self._queue_table: DataTable | None = None
+        self._occurrences: dict[str, WantedOccurrence] = {}
+        self._acquisitions: dict[str, Acquisition] = {}
+        self._row_owner: dict[str, str | None] = {}
+        self._row_acquisition: dict[str, str] = {}
+        self._acq_rows: dict[str, str] = {}
+        self._row_states: dict[str, str] = {}
+        self._row_progress: dict[str, float | None] = {}
+        self._row_speed: dict[str, int | None] = {}
+        self._row_seeders: dict[str, int | None] = {}
+        self._releases: dict[str, Release] = {}
+        self._torrents: dict[str, str] = {}  # info_hash -> acquisition id
+        self._active_acquisition: str | None = None
+        self._searching = 0
+        self._results: dict[str, Track | Album] = {}
+        self._highlight_result: Track | Album | None = None
+        self._highlight_occurrence: str | None = None
+        self._preview_occurrences: list[WantedOccurrence] = []
+        self._preview_url: str | None = None
+        self._playing_path: str | None = None
+        self._applying_settings = False
+
+    # -- layout ---------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="top"):
             yield SafeInput(
-                placeholder="Paste a Qobuz or Spotify URL — Find previews it, Download queues it",
+                placeholder=(
+                    "Paste a Spotify, Qobuz, Deezer or Tidal URL —"
+                    " Find previews the release, Download queues it"
+                ),
                 id="url",
             )
             yield Button("Find", id="find")
             yield Button("Download", id="add", variant="primary")
             yield Select(
                 _QUALITY_OPTIONS,
-                value=self._preferred_quality,
+                value=self._settings.quality,
                 allow_blank=False,
                 id="quality",
             )
             yield Button("Pause", id="pause")
             yield Button("Retry failed", id="retry")
             yield Button("Settings", id="settings")
-            yield Button("Log out", id="logout")
         with TabbedContent(id="tabs"):
             with TabPane("Queue", id="queue-pane"):
                 yield DataTable(id="queue", cursor_type="row")
             with TabPane("Search", id="search-pane"):
                 with Vertical():
-                    yield SafeInput(placeholder="Search tracks and albums on Qobuz", id="search")
+                    with Horizontal(id="search-row"):
+                        yield SafeInput(
+                            placeholder="Search the metadata catalogue",
+                            id="search",
+                        )
+                        yield Select(
+                            _PLATFORM_OPTIONS,
+                            value=self._settings.metadata_platform,
+                            allow_blank=False,
+                            id="platform",
+                        )
                     yield LoadingIndicator(id="searching")
                     yield DataTable(id="results", cursor_type="row")
             with TabPane("Log", id="log-pane"):
@@ -398,90 +503,207 @@ class MainScreen(Screen):
     def on_mount(self) -> None:
         table = self.query_one("#queue", DataTable)
         table.zebra_stripes = True
-        self._cols = table.add_columns("Status", "Artist", "Title", "Album", "Progress", "Note")
+        self._cols = table.add_columns(
+            "State",
+            "Artist",
+            "Title",
+            "Album",
+            "Progress",
+            "Speed",
+            "Seeders",
+            "Release",
+            "Note",
+        )
         self._queue_table = table
         results = self.query_one("#results", DataTable)
         results.zebra_stripes = True
         results.add_columns("Type", "Name", "Artist", "Detail")
         self._load_queue()
-        self._worker = DownloadWorker(
-            self.app,
-            self._qobuz,
-            self._base_source,
-            self._db_path,
-            self._naming,
-            self._lyrics,
-            self._preferred_quality,
-            is_held=lambda track_id: track_id in self._holds.all(),
-        )
-        self._worker.start()
+        self._start_worker()
         self._update_counts()
         backend = getattr(self._player, "state", None) and self._player.state.backend
-        self.query_one("#player-backend", Static).update(backend or "no player (install mpv)")
-        self.log_line(f"downloads land in {self._root}")
+        self.query_one("#player-backend", Static).update(
+            backend or "no player (install mpv or ffplay)"
+        )
+        self.log_line(f"library: {self._root}")
+        if self._settings.indexer_url and self._settings.qbittorrent_url:
+            self.log_line("services configured — queue is live")
+        else:
+            self.log_line("configure the indexer and qBittorrent in Settings (,)", error=True)
 
     def shutdown(self) -> None:
         if self._worker is not None:
             self._worker.stop()
             self._worker.join(timeout=2.0)
+        _close(self._services.indexer)
+        _close(self._services.client)
         self._player.close()
         self._holds.close()
 
-    # --- queue table -------------------------------------------------------
+    # -- services / worker ---------------------------------------------
+
+    def _start_worker(self) -> None:
+        if self._services.indexer is None or self._services.client is None:
+            return
+        if self._worker is not None:
+            return
+        controls = RunControls(self._holds.all())
+        self._controls = controls
+        self._worker = AcquisitionWorker(
+            self.app,
+            self._db_path,
+            self._services,
+            controls=controls,
+            runner_factory=self._runner_factory,
+        )
+        self._worker.start()
+
+    def _stop_worker(self) -> None:
+        if self._worker is not None:
+            self._worker.stop()
+            self._worker.join(timeout=2.0)
+            self._worker = None
+            self._controls = None
+
+    def apply_settings(self, settings: Settings) -> None:
+        self._settings = settings
+        self._services = self._services_factory(settings)
+        if self._services.indexer is None or self._services.client is None:
+            # Do not leave a worker polling an incomplete bundle.  The old
+            # services are closed by shutdown; closing them here could pull a
+            # client out from under an acquisition that is still running.
+            self._stop_worker()
+            self.log_line(
+                "services incomplete — queue paused until Settings is filled in",
+                error=True,
+            )
+        elif self._worker is not None:
+            self._worker.reconfigure(self._services)
+        else:
+            self._start_worker()
+        self._applying_settings = True
+        try:
+            self.query_one("#quality", Select).value = settings.quality
+            self.query_one("#platform", Select).value = settings.metadata_platform
+        finally:
+            self._applying_settings = False
+        self.log_line("settings saved")
+
+    # -- queue rendering -------------------------------------------------
+
+    def _open_queue(self) -> SqliteQueue:
+        return SqliteQueue(self._db_path)
 
     def _load_queue(self) -> None:
         assert self._queue_table is not None
-        db = sqlite3.connect(self._db_path)
+        self._queue_table.clear()
+        self._occurrences.clear()
+        self._acquisitions.clear()
+        self._row_owner.clear()
+        self._row_acquisition.clear()
+        self._acq_rows.clear()
+        self._row_states.clear()
+        self._row_progress.clear()
+        self._row_speed.clear()
+        self._row_seeders.clear()
+        queue = self._open_queue()
         try:
-            rows = db.execute(
-                "SELECT id, title, artist, album, status, reason FROM tracks ORDER BY rowid"
-            ).fetchall()
-        except sqlite3.OperationalError:
-            rows = []
+            acquisitions = queue.acquisitions()
+            occurrences = queue.occurrences()
+            torrents = {torrent.info_hash: torrent for torrent in queue.torrents()}
         finally:
-            db.close()
-        held = self._holds.all()
-        for track_id, title, artist, album, status, reason in rows:
-            state = status.lower()
-            if state == "pending" and track_id in held:
-                state = "held"
-            self._row_ids.add(track_id)
-            self._queue_table.add_row(
-                _GLYPHS.get(state, "?"), artist, title, album, "", reason or "", key=track_id
+            queue.close()
+        grouped: dict[str, list[WantedOccurrence]] = {}
+        for occurrence in occurrences:
+            grouped.setdefault(occurrence.acquisition_id or "", []).append(occurrence)
+        for acquisition in acquisitions:
+            rows = grouped.get(acquisition.id, [])
+            if not rows:
+                continue
+            self._add_acquisition_row(acquisition)
+            for occurrence in rows:
+                self._add_occurrence_row(occurrence)
+        # An occurrence whose acquisition row was lost (old/corrupt DB) still
+        # gets its own header, so one album never renders as unrelated rows.
+        for acquisition_id, rows in grouped.items():
+            if acquisition_id in self._acq_rows or not acquisition_id:
+                continue
+            acquisition = Acquisition.for_occurrence(rows[0])
+            self._add_acquisition_row(acquisition)
+            for occurrence in rows:
+                self._add_occurrence_row(occurrence)
+        for acquisition_id, row_key in self._acq_rows.items():
+            record = next(
+                (
+                    item
+                    for item in torrents.values()
+                    if item.acquisition_id == acquisition_id
+                ),
+                None,
             )
-            self._state[track_id] = state
+            if record is not None:
+                self._torrents[record.info_hash] = acquisition_id
+                if record.progress is not None:
+                    self._row_progress[row_key] = record.progress
+                    self._set_cell(row_key, 4, f"{record.progress:.0%}")
 
-    def _upsert_row(self, track: Track, state: str, note: str = "") -> None:
+    def _add_acquisition_row(self, acquisition: Acquisition) -> None:
         assert self._queue_table is not None
-        self._state[track.id] = state
-        values = (
-            _GLYPHS.get(state, "?"),
-            track.artist,
-            track.title,
-            track.album or "",
+        key = f"acq:{acquisition.id}"
+        self._acquisitions[acquisition.id] = acquisition
+        self._acq_rows[acquisition.id] = key
+        self._row_owner[key] = None
+        self._row_acquisition[key] = acquisition.id
+        state = acquisition.state.value
+        self._row_states[key] = state
+        self._queue_table.add_row(
+            _GLYPHS.get(state, state),
+            acquisition.artist,
+            acquisition.title,
+            acquisition.album or "",
             "",
-            note,
+            "",
+            "",
+            _release_label(acquisition.selected),
+            acquisition.reason or f"{acquisition.kind} · {acquisition.attempts} attempt(s)",
+            key=key,
         )
-        if track.id in self._row_ids:
-            for column_key, value in zip(self._cols, values):
-                self._queue_table.update_cell(track.id, column_key, value)
-        else:
-            self._row_ids.add(track.id)
-            self._queue_table.add_row(*values, key=track.id)
 
-    def _set_cell(self, track_id: str, index: int, value: str) -> None:
+    def _add_occurrence_row(self, occurrence: WantedOccurrence) -> None:
         assert self._queue_table is not None
+        key = f"occ:{occurrence.key}"
+        self._occurrences[occurrence.key] = occurrence
+        self._row_owner[key] = occurrence.acquisition_id
+        self._row_acquisition[key] = occurrence.acquisition_id or ""
+        state = occurrence.status.value
+        if state == "pending" and occurrence.key in self._holds.all():
+            state = "held"
+        self._row_states[key] = state
+        self._queue_table.add_row(
+            _GLYPHS.get(state, state),
+            occurrence.track.artist,
+            f"  ↳ {occurrence.track.title}",
+            occurrence.track.album or "",
+            "",
+            "",
+            "",
+            "",
+            occurrence.reason or occurrence.imported_path or "",
+            key=key,
+        )
+
+    def _set_cell(self, row_key: str, index: int, value: str) -> None:
+        if self._queue_table is None:
+            return
         try:
-            self._queue_table.update_cell(track_id, self._cols[index], value)
+            self._queue_table.update_cell(row_key, self._cols[index], value)
         except Exception:
-            pass  # row went away between events
+            pass  # the table was rebuilt between an asynchronous event
 
     def _alive(self) -> bool:
-        """False once the screen is being torn down; late worker events arrive then."""
         return self.is_mounted
 
     def _widget(self, selector: str, expect_type):
-        """query_one that tolerates teardown: returns None once widgets are gone."""
         if not self._alive():
             return None
         try:
@@ -493,19 +715,13 @@ class MainScreen(Screen):
         counts = self._widget("#counts", Static)
         if counts is None:
             return
-        done = sum(1 for state in self._state.values() if state == "complete")
-        failed = sum(1 for state in self._state.values() if state == "failed")
-        pending = len(self._state) - done - failed
-        counts.update(f"queued {pending}  ·  done {done}  ·  failed {failed}")
-
-    @staticmethod
-    def _spec(outcome) -> str:
-        assert outcome is not None
-        if outcome.sampling_rate:
-            spec = f"{outcome.bit_depth}/{outcome.sampling_rate:g} kHz"
-        else:
-            spec = outcome.quality.name.lower()
-        return spec + (" · fell back" if outcome.fell_back else "")
+        active = {"pending", "held", "searching", "downloading", "importing"}
+        queued = sum(1 for state in self._row_states.values() if state in active)
+        done = sum(1 for state in self._row_states.values() if state == "complete")
+        failed = sum(
+            1 for state in self._row_states.values() if state in {"failed", "unmatched"}
+        )
+        counts.update(f"queued {queued}  ·  done {done}  ·  failed {failed}")
 
     def log_line(self, text: str, error: bool = False) -> None:
         log = self._widget("#log", RichLog)
@@ -513,76 +729,195 @@ class MainScreen(Screen):
             return
         log.write(f"[red]{text}[/red]" if error else text)
 
-    # --- worker events -----------------------------------------------------
+    # -- worker events ---------------------------------------------------
 
-    def handle_event(self, event: WorkerEvent) -> None:
+    def handle_worker_event(self, event: WorkerEvent) -> None:
+        if not self._alive():
+            return
         kind = event.kind
-        track = event.track
-        if kind == "current":
-            assert track is not None
-            self._current_id = track.id
-            self._upsert_row(track, "downloading")
-            self._set_paused(False)
-            now = self._widget("#now", Static)
-            if now is not None:
-                now.update(f"{track.artist} — {track.title}")
-            progress = self._widget("#progress", ProgressBar)
-            if progress is not None:
-                progress.update(progress=0, total=None)
-        elif kind == "progress":
-            assert track is not None
-            if track.id == self._current_id:
-                total = event.total
-                if total:
-                    progress = self._widget("#progress", ProgressBar)
-                    if progress is not None:
-                        progress.update(total=total, progress=event.done)
-                    self._set_cell(track.id, 4, f"{event.done / total:.0%}")
-                else:
-                    self._set_cell(track.id, 4, _human_bytes(event.done))
-        elif kind == "complete":
-            assert track is not None and event.outcome is not None
-            spec = self._spec(event.outcome)
-            self._upsert_row(track, "complete", note=spec)
-            self._set_cell(track.id, 4, "")
-            self.log_line(f"done: {track.artist} — {track.title} ({spec})")
-        elif kind == "failed":
-            assert track is not None
-            self._upsert_row(track, "failed", note=event.text)
-            self.log_line(f"failed: {track.artist} — {track.title} ({event.text})", error=True)
+        if kind == "runner" and event.progress is not None:
+            self._handle_progress(event.progress)
+        elif kind == "torrent":
+            self._handle_torrent(event)
         elif kind == "paused":
             self._set_paused(True)
-            if self._current_id:
-                self._state[self._current_id] = "paused"
-                self._set_cell(self._current_id, 0, _GLYPHS["paused"])
-            self.log_line("paused — the current download will resume where it stopped")
+            now = self._widget("#now", Static)
+            if now is not None:
+                now.update("paused")
+        elif kind == "resumed":
+            self._set_paused(False)
         elif kind == "idle":
             now = self._widget("#now", Static)
             if now is not None:
                 now.update("idle")
-            self._set_paused(False)
-        elif kind == "abort":
-            now = self._widget("#now", Static)
-            if now is not None:
-                now.update(f"aborted after 5 consecutive failures — {event.text}")
-            self.notify(
-                "Download aborted after 5 consecutive failures — press s to resume",
-                severity="error",
-            )
-            self.log_line("aborted after 5 consecutive failures", error=True)
-        if kind in ("complete", "failed"):
+            self._set_paused(self._worker.is_paused() if self._worker else False)
+        elif kind == "error":
+            self.log_line(event.text, error=True)
+            self.notify(event.text, severity="error")
+
+    def _handle_progress(self, progress) -> None:
+        event = progress
+        acquisition = event.acquisition
+        occurrence = event.occurrence
+        kind = event.kind
+        if acquisition is not None:
+            self._active_acquisition = acquisition.id
+            row = self._acq_rows.get(acquisition.id)
+            if row is None:
+                self._add_acquisition_row(acquisition)
+                row = self._acq_rows.get(acquisition.id)
+            if row is not None:
+                if kind in {"searching", "selected", "downloading", "importing"}:
+                    self._row_states[row] = kind
+                    self._set_cell(row, 0, _GLYPHS.get(kind, kind))
+                if event.release is not None:
+                    self._releases[acquisition.id] = event.release
+                    self._set_cell(row, 7, _release_label(event.release))
+                if kind == "selected" and event.release is not None:
+                    seeders = event.release.seeders
+                    self._set_cell(
+                        row, 6, "" if seeders is None else str(seeders)
+                    )
+                if kind == "importing":
+                    self._set_cell(row, 4, "importing")
+        if occurrence is not None:
+            row = f"occ:{occurrence.key}"
+            if row not in self._row_states:
+                self._add_occurrence_row(occurrence)
+            if kind == "done":
+                self._row_states[row] = "complete"
+                self._set_cell(row, 0, _GLYPHS["complete"])
+                quality = _quality_spec(event.quality)
+                note = event.path or ""
+                if quality:
+                    note = f"{quality} · {note}" if note else quality
+                self._set_cell(row, 4, "")
+                self._set_cell(row, 8, note)
+                self.log_line(
+                    f"done: {occurrence.track.artist} — {occurrence.track.title}"
+                    f" ({quality})"
+                )
+            elif kind in {"unmatched", "failed"}:
+                state = "unmatched" if kind == "unmatched" else "failed"
+                self._row_states[row] = state
+                self._set_cell(row, 0, _GLYPHS[state])
+                self._set_cell(row, 8, event.reason or kind)
+                self.log_line(
+                    f"{state}: {occurrence.track.artist} —"
+                    f" {occurrence.track.title} ({event.reason or kind})",
+                    error=kind == "failed",
+                )
+        if kind in {"done", "unmatched", "failed"}:
             self._update_counts()
+        if acquisition is not None:
+            self._refresh_acquisition_state(acquisition.id)
+        if kind == "searching":
+            now = self._widget("#now", Static)
+            if now is not None and acquisition is not None:
+                now.update(f"searching: {acquisition.artist} — {acquisition.title}")
+        elif kind == "downloading" and event.progress is not None:
+            bar = self._widget("#progress", ProgressBar)
+            if bar is not None:
+                bar.update(total=1.0, progress=max(0.0, min(1.0, event.progress)))
+            now = self._widget("#now", Static)
+            if now is not None and acquisition is not None:
+                speed = _human_speed(event.speed)
+                now.update(
+                    f"downloading: {acquisition.artist} — {acquisition.title}"
+                    f" {event.progress:.0%}" + (f" ({speed})" if speed else "")
+                )
+        elif kind == "importing":
+            bar = self._widget("#progress", ProgressBar)
+            if bar is not None:
+                bar.update(progress=0, total=None)
+            now = self._widget("#now", Static)
+            if now is not None and acquisition is not None:
+                now.update(f"importing: {acquisition.artist} — {acquisition.title}")
+
+    def _refresh_acquisition_state(self, acquisition_id: str) -> None:
+        row = self._acq_rows.get(acquisition_id)
+        if row is None:
+            return
+        states = [
+            state
+            for key, state in self._row_states.items()
+            if key.startswith("occ:")
+            and self._row_acquisition.get(key) == acquisition_id
+        ]
+        if not states:
+            return
+        if all(state == "complete" for state in states):
+            state = "complete"
+        elif any(state == "importing" for state in states):
+            state = "importing"
+        elif any(state in {"downloading", "searching"} for state in states):
+            state = next(
+                item
+                for item in states
+                if item in {"downloading", "searching"}
+            )
+        elif any(state == "failed" for state in states):
+            state = "failed"
+        elif any(state == "unmatched" for state in states):
+            state = "unmatched"
+        elif any(state == "held" for state in states):
+            state = "held"
+        else:
+            state = "pending"
+        self._row_states[row] = state
+        self._set_cell(row, 0, _GLYPHS.get(state, state))
+        if state == "complete":
+            self._set_cell(row, 4, "100%")
+            self._set_cell(row, 5, "")
+        elif state in {"failed", "unmatched"}:
+            self._set_cell(row, 4, "")
+
+    def _handle_torrent(self, event: WorkerEvent) -> None:
+        if event.info_hash:
+            acquisition_id = self._torrents.get(event.info_hash)
+            if acquisition_id is None and event.info_hash:
+                # The acquisition event arrives before the torrent event; the
+                # latest active acquisition is the only one downloading.
+                acquisition_id = self._active_acquisition
+                if acquisition_id is not None:
+                    self._torrents[event.info_hash] = acquisition_id
+            row = self._acq_rows.get(acquisition_id or "")
+            if row is not None:
+                progress = event.torrent_progress
+                if progress is not None:
+                    self._row_progress[row] = progress
+                    self._set_cell(row, 4, f"{progress:.0%}")
+                    bar = self._widget("#progress", ProgressBar)
+                    if bar is not None:
+                        bar.update(total=1.0, progress=max(0.0, min(1.0, progress)))
+                speed = _human_speed(event.speed)
+                self._set_cell(row, 5, speed)
+                self._set_cell(
+                    row,
+                    6,
+                    "" if event.seeders is None else str(event.seeders),
+                )
+        if self._active_acquisition is None:
+            self._active_acquisition = next(
+                (
+                    acq_id
+                    for acq_id, row in self._acq_rows.items()
+                    if self._row_states.get(row)
+                    in {"searching", "downloading", "importing"}
+                ),
+                None,
+            )
+
+    # -- actions ---------------------------------------------------------
 
     def _set_paused(self, paused: bool) -> None:
         button = self._widget("#pause", Button)
-        if button is None:
-            return
-        button.label = "Resume" if paused else "Pause"
-
-    # --- actions -----------------------------------------------------------
+        if button is not None:
+            button.label = "Resume" if paused else "Pause"
 
     def action_toggle_pause(self) -> None:
         if self._worker is None:
+            self.notify("configure the services first (,)", severity="warning")
             return
         if self._worker.is_paused():
             self._worker.resume()
@@ -591,147 +926,185 @@ class MainScreen(Screen):
         else:
             self._worker.pause()
             self._set_paused(True)
+            self.log_line("paused — active torrents are stopped")
 
     def action_retry_failed(self) -> None:
-        """Retry failed AND stuck tracks (downloading/paused rows that never settled)."""
-        queue = SqliteQueue(self._db_path)
+        queue = self._open_queue()
         try:
-            requeued = queue.requeue_failed()
+            count = retry_occurrences(queue)
         finally:
             queue.close()
-        stuck = [
-            tid
-            for tid, state in self._state.items()
-            if state in ("downloading", "paused")
-        ]
-        for track_id in stuck:
-            # clear any orphaned .part bookkeeping by flipping state back
-            self._state[track_id] = "pending"
-            self._set_cell(track_id, 0, _GLYPHS["pending"])
-            self._set_cell(track_id, 4, "")
-            self._set_cell(track_id, 5, "")
-        total = requeued + len(stuck)
-        if not total:
-            self.notify("nothing to retry — no failed or stuck tracks")
+        if not count:
+            self.notify("nothing to retry — no failed or unmatched rows")
             return
+        self._load_queue()
         self._update_counts()
-        self.log_line(f"re-queued {total} track(s) for retry")
-        self.notify(f"retrying {total} track(s)")
+        self.log_line(f"re-queued {count} row(s) for retry")
+        self.notify(f"retrying {count} row(s)")
         if self._worker is not None:
             self._worker.kick()
 
-    def action_hold_resume_row(self) -> None:
-        """Enter on a queue row: play completed track, or hold/resume it."""
-        assert self._queue_table is not None
+    def action_hold_row(self) -> None:
+        key = self._selected_occurrence_key()
+        if key is None:
+            return
+        state = self._row_states.get(f"occ:{key}", "pending")
+        if state == "held":
+            self._resume_occurrence(key)
+        else:
+            self._hold_occurrence(key)
+
+    def _selected_occurrence_key(self) -> str | None:
+        if self._queue_table is None:
+            return None
         row_key = self._queue_table.cursor_row_key
         if row_key is None or row_key.value is None:
-            return
-        track_id = row_key.value
-        state = self._state.get(track_id, "pending")
-        if state == "complete":
-            self._play_track(track_id)
-        elif state == "held":
-            self._resume_track(track_id)
-        else:
-            self._hold_track(track_id)
-
-    def _remember_highlight(self, table_id: str) -> None:
-        """Snapshot the highlighted row so Play works after focus moves."""
-        if table_id == "results":
-            table = self._widget("#results", DataTable)
-        else:
-            table = self._widget("#queue", DataTable)
-        if table is None or table.cursor_row_key is None:
-            return
-        key = table.cursor_row_key.value or ""
-        item = self._results.get(key)
-        if isinstance(item, Track):
-            self._highlight_track = item
-
-    def _track_by_id(self, track_id: str) -> Track | None:
-        db = sqlite3.connect(self._db_path)
-        try:
-            row = db.execute(
-                "SELECT id, title, artist, album, track_number, duration_seconds,"
-                " collection FROM tracks WHERE id = ?",
-                (track_id,),
-            ).fetchone()
-        finally:
-            db.close()
-        if row is None:
             return None
-        return Track(
-            id=row[0], title=row[1], artist=row[2], album=row[3],
-            track_number=row[4], duration_seconds=row[5],
-            collection=row[6] if len(row) > 6 else None,
+        row = row_key.value
+        if not row.startswith("occ:"):
+            return None
+        return row[4:]
+
+    def _hold_occurrence(self, key: str) -> None:
+        occurrence = self._occurrences.get(key)
+        if occurrence is None:
+            return
+        self._holds.add(key)
+        self._row_states[f"occ:{key}"] = "held"
+        self._set_cell(f"occ:{key}", 0, _GLYPHS["held"])
+        if self._worker is not None:
+            self._worker.hold(key, occurrence.acquisition_id)
+        if occurrence.acquisition_id:
+            self._refresh_acquisition_state(occurrence.acquisition_id)
+        self.notify(f"held: {occurrence.track.title}")
+
+    def _resume_occurrence(self, key: str) -> None:
+        occurrence = self._occurrences.get(key)
+        self._holds.remove(key)
+        self._row_states[f"occ:{key}"] = "pending"
+        self._set_cell(f"occ:{key}", 0, _GLYPHS["pending"])
+        if self._worker is not None:
+            self._worker.release(key)
+        if occurrence is not None and occurrence.acquisition_id:
+            self._refresh_acquisition_state(occurrence.acquisition_id)
+        self.notify(
+            f"resumed: {occurrence.track.title if occurrence else key}"
         )
 
-    def _local_file_for(self, track: Track) -> Path | None:
-        from qobuz_downloader.domain import Quality as Q
-        for quality, ext in ((Q.HIRES_192, ".flac"), (Q.HIRES_96, ".flac"), (Q.CD, ".flac")):
-            candidate = self._naming.path_for(track, extension=ext)
-            if candidate.exists():
+    def action_download_row(self) -> None:
+        if self._highlight_result is not None:
+            self._queue_result(self._highlight_result)
+        elif self._preview_occurrences:
+            self._queue_occurrences(self._preview_occurrences, "preview")
+        else:
+            self.notify("no search result highlighted")
+
+    def action_row_action(self) -> None:
+        if self._queue_table is not None and self._queue_table.has_focus:
+            self.action_hold_resume_row()
+            return
+        if self._highlight_result is not None:
+            self._queue_result(self._highlight_result)
+            return
+        if self._preview_occurrences:
+            self._queue_occurrences(self._preview_occurrences, "preview")
+            return
+        self.action_hold_resume_row()
+
+    def action_hold_resume_row(self) -> None:
+        key = self._selected_occurrence_key()
+        if key is not None:
+            state = self._row_states.get(f"occ:{key}", "pending")
+            if state == "complete":
+                self._play_occurrence(key)
+            elif state == "held":
+                self._resume_occurrence(key)
+            else:
+                self._hold_occurrence(key)
+            return
+        # Enter on an acquisition header: hold/resume nothing, but show the
+        # acquisition's wanted rows are grouped underneath.
+        self.notify("select a track row to hold or play")
+
+    @on(DataTable.RowSelected, "#queue")
+    def queue_row_selected(self, event: DataTable.RowSelected) -> None:
+        self.action_hold_resume_row()
+
+    def action_focus_search(self) -> None:
+        self.query_one("#tabs", TabbedContent).active = "search-pane"
+        self.query_one("#search", Input).focus()
+
+    def action_settings(self) -> None:
+        self.app.push_screen(
+            ServiceSettingsScreen(self._settings),
+            callback=self._apply_settings,
+        )
+
+    def _apply_settings(self, settings: Settings | None) -> None:
+        if settings is None or not self._alive():
+            return
+        save_settings(settings)
+        self.apply_settings(settings)
+
+    # -- player (local files only) --------------------------------------
+
+    def _local_path(self, occurrence: WantedOccurrence) -> Path | None:
+        imported = occurrence.imported_path
+        if imported:
+            path = Path(imported)
+            if path.is_file():
+                return path
+        naming = Naming(
+            self._settings.dir_template,
+            self._settings.file_template,
+            root=self._root,
+        )
+        for extension in (".flac", ".mp3"):
+            candidate = naming.path_for(occurrence.track, extension=extension)
+            if candidate.is_file():
                 return candidate
         return None
 
-    def _stream_url_for(self, track: Track) -> str | None:
-        try:
-            stream = self._qobuz.stream(track, Quality.CD)
-        except (ValueError, RuntimeError, httpx.HTTPError, spotapi.ParentException) as error:
-            return None
-        return stream.url
+    def _play_occurrence(self, key: str) -> None:
+        occurrence = self._occurrences.get(key)
+        if occurrence is None:
+            return
+        path = self._local_path(occurrence)
+        if path is None:
+            self.notify(
+                "not imported yet — playback only opens local library files",
+                severity="warning",
+            )
+            return
+        self._start_playback(path, occurrence.track)
 
     def _start_playback(self, source: str | Path, track: Track) -> None:
-        self._player.play(source, f"♪ {track.artist} — {track.title}")
-        self._playing_id = track.id
-        self._spectrum.start(str(source))
+        path = Path(source)
+        if not path.is_file():
+            self.notify(
+                "refusing to play a non-existent or streaming source",
+                severity="error",
+            )
+            return
+        self._player.play(path, f"♪ {track.artist} — {track.title}")
+        self._playing_path = str(path)
+        self._spectrum.start(str(path))
         toggle = self._widget("#play-toggle", Button)
         if toggle is not None:
             toggle.label = "⏸"
         self.log_line(f"playing: {track.artist} — {track.title}")
 
-    def _play_track(self, track_id: str) -> None:
-        track = self._track_by_id(track_id)
-        if track is None:
+    def action_play_toggle(self) -> None:
+        """space/▶: pause or resume the local file that is playing."""
+        state = self._player.poll()
+        if state.loaded:
+            self._player.toggle()
             return
-        self._play_track_obj(track)
-
-    def _play_track_obj(self, track: Track) -> None:
-        """Play a downloaded file when present; otherwise stream without downloading."""
-        local = self._local_file_for(track)
-        if local is not None:
-            self._start_playback(local, track)
+        key = self._selected_occurrence_key()
+        if key is not None:
+            self._play_occurrence(key)
             return
-        url = self._stream_url_for(track)
-        if url is None:
-            self.notify(
-                "not downloaded yet and streaming unavailable — download it first",
-                severity="warning",
-            )
-            return
-        self._start_playback(url, track)
-        self.notify(f"streaming (not downloaded): {track.artist} — {track.title}")
-
-    def _hold_track(self, track_id: str) -> None:
-        self._holds.add(track_id)
-        track = self._track_by_id(track_id)
-        if track is not None:
-            self._upsert_row(track, "held")
-        self.notify(f"held: {track.title if track else track_id}")
-        if self._current_id == track_id and self._worker is not None and not self._worker.is_paused():
-            # cancel the in-flight attempt; it will be skipped on the next pick
-            self._worker.pause()
-            self._worker.resume()
-
-    def _resume_track(self, track_id: str) -> None:
-        self._holds.remove(track_id)
-        track = self._track_by_id(track_id)
-        if track is not None:
-            self._upsert_row(track, "pending")
-        self.notify(f"resumed: {track.title if track else track_id}")
-        if self._worker is not None:
-            self._worker.kick()
-
+        self.notify("select a completed queue row, then press space")
 
     def _refresh_player(self) -> None:
         state = self._player.poll()
@@ -748,92 +1121,32 @@ class MainScreen(Screen):
             pos = int(state.position)
             dur = int(state.duration) if state.duration else None
             if dur:
-                player_time.update(f"{pos // 60}:{pos % 60:02d} / {dur // 60}:{dur % 60:02d}")
+                player_time.update(
+                    f"{pos // 60}:{pos % 60:02d} / {dur // 60}:{dur % 60:02d}"
+                )
             else:
                 player_time.update(f"{pos // 60}:{pos % 60:02d}")
         if seek is not None:
             if state.loaded and state.duration:
                 frac = max(0.0, min(1.0, state.position / state.duration))
                 filled = int(frac * _SEEK_WIDTH)
-                bar = "━" * filled + "╸" + "━" * (_SEEK_WIDTH - filled - 1) if filled < _SEEK_WIDTH else "━" * _SEEK_WIDTH
+                bar = (
+                    "━" * filled + "╸" + "━" * (_SEEK_WIDTH - filled - 1)
+                    if filled < _SEEK_WIDTH
+                    else "━" * _SEEK_WIDTH
+                )
                 seek.update(f"[cyan]{bar}[/cyan]")
             else:
                 seek.update("")
         if spectrum_widget is not None:
             if state.loaded and not state.paused:
-                spectrum_widget.update(f"[green]{self._spectrum.bars(_SPECTRUM_WIDTH)}[/green]")
+                spectrum_widget.update(
+                    f"[green]{self._spectrum.bars(_SPECTRUM_WIDTH)}[/green]"
+                )
             elif not state.loaded:
                 spectrum_widget.update("")
-    @on(DataTable.RowSelected, "#queue")
-    def queue_row_selected(self, event: DataTable.RowSelected) -> None:
-        self.action_hold_resume_row()
 
-    def action_focus_search(self) -> None:
-        self.query_one("#tabs", TabbedContent).active = "search-pane"
-        self.query_one("#search", Input).focus()
-
-    def action_settings(self) -> None:
-        self.app.push_screen(SettingsScreen(self._settings), callback=self._apply_settings)
-
-    def _apply_settings(self, value: tuple[str, str, bool] | None) -> None:
-        if value is None or not self._alive():
-            return
-        dir_template, file_template, lyrics_on = value
-        self._settings.dir_template = dir_template
-        self._settings.file_template = file_template
-        self._settings.lyrics = lyrics_on
-        save_settings(self._settings)
-        if self._worker is not None:
-            self._worker.reconfigure(
-                naming=Naming(dir_template, file_template, root=self._root),
-                lyrics=LrcLib() if lyrics_on else None,
-            )
-        self.log_line("settings saved")
-
-    def action_play_toggle(self) -> None:
-        """space/▶: pause or resume what's playing; play the highlighted track otherwise."""
-        state = self._player.poll()
-        if state.loaded:
-            self._player.toggle()
-            return
-        track = self._highlight_track
-        if track is None:
-            self.notify(
-                "nothing playing — highlight a track (Find a URL or search) and press space"
-            )
-            return
-        self._play_track_obj(track)
-
-    def action_hold_row(self) -> None:
-        assert self._queue_table is not None
-        row_key = self._queue_table.cursor_row_key
-        if row_key is None or row_key.value is None:
-            return
-        track_id = row_key.value
-        if self._state.get(track_id) == "held":
-            self._resume_track(track_id)
-        else:
-            self._hold_track(track_id)
-
-    def action_download_row(self) -> None:
-        """d: queue the highlighted preview/search track for download."""
-        if self._highlight_track is None:
-            self.notify("no track highlighted")
-            return
-        self.ingest([self._highlight_track], [])
-
-    def on_data_table_cell_highlighted(
-        self, event: DataTable.CellHighlighted
-    ) -> None:
-        if not self._alive():
-            return
-        key = event.row_key.value or ""
-        self._remember_highlight("results" if key.startswith(("preview:", "track:", "album:")) else "queue")
-
-    def action_row_action(self) -> None:
-        self.action_hold_resume_row()
-
-    # --- buttons and inputs -------------------------------------------------
+    # -- buttons and inputs ---------------------------------------------
 
     @on(Button.Pressed, "#add")
     def add_pressed(self) -> None:
@@ -851,18 +1164,10 @@ class MainScreen(Screen):
     def settings_pressed(self) -> None:
         self.action_settings()
 
-    @on(Button.Pressed, "#logout")
-    def logout_pressed(self) -> None:
-        self.app.logout()
-
     @on(Button.Pressed, "#play-toggle")
     def play_toggle_pressed(self) -> None:
-        # Button click steals focus from the table; restore it so the
-        # highlight survives and space keeps working.
         self.action_play_toggle()
-        table = self._widget("#results", DataTable)
-        if table is None:
-            table = self._widget("#queue", DataTable)
+        table = self._widget("#queue", DataTable)
         if table is not None:
             table.focus()
 
@@ -891,33 +1196,128 @@ class MainScreen(Screen):
         spinner = self.query_one("#searching", LoadingIndicator)
         spinner.display = True
         self.query_one("#tabs", TabbedContent).active = "search-pane"
-        self.preview_matches(url)
+        self.preview_plan(url)
 
     def submit_url(self, input_widget: Input | None = None) -> None:
+        """Queue a URL only after its preview was shown for that same URL."""
         widget = input_widget or self.query_one("#url", Input)
         url = widget.value.strip()
         if not url:
             return
         widget.value = ""
-        self.collect_url(url)
-
-    @work(thread=True, group="collect", exclusive=True)
-    def collect_url(self, url: str) -> None:
-        try:
-            tracks, unmatched = _collect(self._qobuz, self._matcher, url)
-        except (ValueError, RuntimeError, httpx.HTTPError, spotapi.ParentException) as error:
-            self.post_message(Notice("error", f"could not queue {url}: {error}"))
+        if url == self._preview_url and self._preview_occurrences:
+            self._queue_occurrences(self._preview_occurrences, url)
             return
-        self.ingest(tracks, unmatched)
+        spinner = self.query_one("#searching", LoadingIndicator)
+        spinner.display = True
+        self.query_one("#tabs", TabbedContent).active = "search-pane"
+        self.preview_plan(url)
 
     @work(thread=True, group="preview", exclusive=True)
-    def preview_matches(self, url: str) -> None:
+    def preview_plan(self, url: str) -> None:
         try:
-            tracks, unmatched = _collect(self._qobuz, self._matcher, url)
-        except (ValueError, RuntimeError, httpx.HTTPError, spotapi.ParentException) as error:
-            self.post_message(Previewed(url, [], [UnmatchedTrack(title=url, artist="", reason=str(error) or type(error).__name__)]))
+            result = collect([url], platforms=self._platforms)
+        except Exception as error:  # noqa: BLE001 - reported in the UI
+            self.post_message(
+                Previewed(url, [], [], [f"could not resolve: {error}"])
+            )
             return
-        self.post_message(Previewed(url, tracks, unmatched))
+        occurrences: list[WantedOccurrence] = []
+        rows: list[PreviewRow] = []
+        failures = [
+            f"{failure.url}: {failure.detail or failure.reason}"
+            for failure in result.failures
+        ]
+        for item in result.items:
+            item_occurrences = occurrences_for(item)
+            occurrences.extend(item_occurrences)
+            title = getattr(item.metadata, "title", None) or getattr(
+                item.metadata, "name", item.native_id
+            )
+            detail = f"{item.platform} {item.kind} · {len(item_occurrences)} track(s)"
+            rows.append(
+                PreviewRow(
+                    "item",
+                    f"{title}",
+                    getattr(item.metadata, "artist", "")
+                    or getattr(item.metadata, "name", ""),
+                    detail,
+                )
+            )
+        rows.extend(self._preview_acquisitions(occurrences))
+        self.post_message(Previewed(url, rows, occurrences, failures))
+
+    def _preview_acquisitions(
+        self, occurrences: list[WantedOccurrence]
+    ) -> list[PreviewRow]:
+        rows: list[PreviewRow] = []
+        indexer = self._services.indexer
+        quality = _quality(self._settings.quality)
+        for acquisition_plan in plan(occurrences):
+            acquisition = acquisition_plan.acquisition
+            count = len(acquisition_plan.occurrences)
+            rows.append(
+                PreviewRow(
+                    "acquisition",
+                    acquisition.title,
+                    acquisition.artist,
+                    f"{acquisition.kind} · {count} occurrence(s)",
+                )
+            )
+            if indexer is None:
+                rows.append(
+                    PreviewRow(
+                        "unmatched",
+                        acquisition.title,
+                        acquisition.artist,
+                        "indexer not configured",
+                    )
+                )
+                continue
+            releases, error = _search_releases(indexer, acquisition)
+            selection: Selection = choose(
+                releases,
+                acquisition,
+                quality,
+                allow_lossy=self._settings.allow_lossy,
+                allow_better=self._settings.allow_better,
+                min_seeders=self._settings.min_seeders,
+            )
+            for entry in selection.rejected:
+                rows.append(
+                    PreviewRow(
+                        "rejected",
+                        entry.release.title,
+                        entry.release.indexer or "",
+                        entry.reason or "rejected",
+                    )
+                )
+            if selection.selected:
+                release = selection.selected[0].release
+                seeders = (
+                    "seeders unknown"
+                    if release.seeders is None
+                    else f"{release.seeders} seeders"
+                )
+                rows.append(
+                    PreviewRow(
+                        "selected",
+                        release.title,
+                        release.indexer or "",
+                        f"{_release_spec(release)} · {seeders}",
+                    )
+                )
+            else:
+                reason = error or selection.reason or "no release found"
+                rows.append(
+                    PreviewRow(
+                        "unmatched",
+                        acquisition.title,
+                        acquisition.artist,
+                        reason,
+                    )
+                )
+        return rows
 
     @on(Previewed)
     def previewed(self, event: Previewed) -> None:
@@ -927,31 +1327,21 @@ class MainScreen(Screen):
         table = self.query_one("#results", DataTable)
         table.clear()
         self._results.clear()
-        self._preview_cache: list[Track] = []
-        for track in event.tracks:
-            key = f"preview:{track.id}"
-            self._results[key] = track
-            self._preview_cache.append(track)
-            table.add_row(
-                "Match" if "spotify" in event.url.lower() else "Track",
-                track.title,
-                track.artist,
-                track.album or "",
-                key=key,
-            )
-        for miss in event.unmatched:
-            who = f"{miss.artist} — {miss.title}" if miss.artist else miss.title
-            self.log_line(f"unmatched: {who} ({miss.reason})", error=True)
-        count = len(event.tracks)
-        if count:
-            first = event.tracks[0]
+        self._preview_occurrences = event.occurrences
+        self._preview_url = event.url
+        self._highlight_result = None
+        for index, row in enumerate(event.rows):
+            key = f"preview:{index}"
+            table.add_row(row.kind.title(), row.name, row.artist, row.detail, key=key)
+        for failure in event.failures:
+            self.log_line(failure, error=True)
+        if event.occurrences:
             self.notify(
-                f"found {count} track(s) from {event.url.split('/')[-1][:24]}"
-                f" — Enter plays, d downloads"
+                f"preview: {len(event.occurrences)} occurrence(s)"
+                " — Enter queues them"
             )
         else:
-            self.notify("nothing found for that URL", severity="warning")
-        self.query_one("#tabs", TabbedContent).active = "search-pane"
+            self.notify("nothing resolved for that URL", severity="warning")
 
     @on(DataTable.RowSelected, "#results")
     def result_selected(self, event: DataTable.RowSelected) -> None:
@@ -959,52 +1349,69 @@ class MainScreen(Screen):
         if key is None:
             return
         if key.startswith("preview:"):
-            # Enter on a found track: play it without downloading.
-            item = self._results.get(key)
-            if isinstance(item, Track):
-                self._highlight_track = item
-                self._play_track_obj(item)
+            if self._preview_occurrences:
+                self._queue_occurrences(self._preview_occurrences, "preview")
             return
-        if key not in self._results:
-            return
-        self.expand_result(key)
+        item = self._results.get(key)
+        if item is not None:
+            self._queue_result(item)
 
-    def ingest(self, tracks: list[Track], unmatched: list[UnmatchedTrack]) -> None:
-        """Runs in a worker thread: writes through its own queue connection."""
-        queue = SqliteQueue(self._db_path)
+    def _queue_result(self, item: Track | Album) -> None:
+        if isinstance(item, Track):
+            self._queue_occurrences(
+                occurrences_for(_track_item(item)), f"{item.artist} — {item.title}"
+            )
+            return
+        self.resolve_album(item)
+
+    @work(thread=True, group="resolve-album", exclusive=True)
+    def resolve_album(self, album: Album) -> None:
+        platform = album.platform or self._settings.metadata_platform
+        adapter = self._platforms.get(platform)
+        if adapter is None:
+            self.post_message(Notice("error", f"no {platform} adapter"))
+            return
         try:
-            report = queue.add(tracks)
+            tracks = adapter.album_tracks(album.native_id or album.id)
+        except Exception as error:  # noqa: BLE001 - reported in the UI
+            self.post_message(
+                Notice("error", f"could not read album {album.title}: {error}")
+            )
+            return
+        self._queue_occurrences(
+            occurrences_for(_album_item(album, tracks)),
+            f"{album.artist} — {album.title}",
+        )
+
+    def _queue_occurrences(
+        self, occurrences: list[WantedOccurrence], label: str
+    ) -> None:
+        queue = self._open_queue()
+        try:
+            report = queue.add_occurrences(occurrences)
         finally:
             queue.close()
-        self.post_message(Ingested(report, unmatched))
+        self.post_message(
+            Ingested(len(report.added), len(report.skipped), label)
+        )
 
     @on(Ingested)
     def ingested(self, event: Ingested) -> None:
         if not self._alive():
             return
-        for track in event.report.added:
-            self._upsert_row(track, "pending")
-        for track in event.report.skipped:
-            self.log_line(f"skipped (already queued): {track.artist} — {track.title}")
-        for miss in event.unmatched:
-            who = f"{miss.artist} — {miss.title}" if miss.artist else miss.title
-            self.log_line(f"unmatched: {who} ({miss.reason})", error=True)
-            self.notify(f"unmatched: {who}", severity="warning")
-        if event.report.added:
-            count = len(event.report.added)
-            first = event.report.added[0]
-            self.log_line(f"queued {count} track(s)")
-            if count == 1:
-                self.notify(f"queued: {first.artist} — {first.title}")
-            else:
-                self.notify(
-                    f"queued {count} track(s), starting with {first.artist} — {first.title}"
-                )
-            self._update_counts()
+        self._preview_occurrences = []
+        self._preview_url = None
+        self._load_queue()
+        self._update_counts()
+        if event.added:
+            self.log_line(f"queued {event.added} occurrence(s) from {event.message}")
+            self.notify(f"queued {event.added} occurrence(s)")
             if self._worker is not None:
                 self._worker.kick()
+        elif event.skipped:
+            self.log_line(f"already queued: {event.skipped} occurrence(s)")
 
-    # --- search --------------------------------------------------------------
+    # -- search ----------------------------------------------------------
 
     @on(Input.Submitted, "#search")
     def search_submitted(self, event: Input.Submitted) -> None:
@@ -1013,17 +1420,30 @@ class MainScreen(Screen):
             spinner = self.query_one("#searching", LoadingIndicator)
             spinner.display = True
             self.query_one("#tabs", TabbedContent).active = "search-pane"
-            self.run_search(query)
+            self.run_search(query, self._settings.metadata_platform)
 
     @work(thread=True, group="search", exclusive=True)
-    def run_search(self, query: str) -> None:
+    def run_search(self, query: str, platform: str) -> None:
+        adapter = self._platforms.get(platform)
+        if adapter is None:
+            self.post_message(Notice("error", f"no {platform} adapter"))
+            return
+        search_tracks = getattr(adapter, "search_tracks", None)
+        search_albums = getattr(adapter, "search_albums", None)
+        if not callable(search_tracks):
+            self.post_message(
+                Notice("error", f"{platform} public search is not available")
+            )
+            return
         try:
-            tracks = self._qobuz.search_tracks(query, 50)
-            albums = self._qobuz.search_albums(query, 25)
-        except (ValueError, RuntimeError, httpx.HTTPError, spotapi.ParentException) as error:
+            tracks = list(search_tracks(query, 50))
+            albums = (
+                list(search_albums(query, 25)) if callable(search_albums) else []
+            )
+        except Exception as error:  # noqa: BLE001 - reported in the UI
             self.post_message(Notice("error", f"search failed: {error}"))
             return
-        self.post_message(SearchResults(tracks, albums))
+        self.post_message(SearchResults(query, platform, tracks, albums))
 
     @on(SearchResults)
     def search_results(self, event: SearchResults) -> None:
@@ -1033,62 +1453,119 @@ class MainScreen(Screen):
         table = self.query_one("#results", DataTable)
         table.clear()
         self._results.clear()
+        self._preview_occurrences = []
+        self._preview_url = None
         for track in event.tracks:
-            key = f"track:{track.id}"
+            key = f"track:{track.platform or event.platform}:{track.native_id or track.id}"
             self._results[key] = track
-            table.add_row("Track", track.title, track.artist, track.album or "", key=key)
+            detail = track.album or ""
+            table.add_row("Track", track.title, track.artist, detail, key=key)
         for album in event.albums:
-            key = f"album:{album.id}"
+            key = f"album:{album.platform or event.platform}:{album.native_id or album.id}"
             self._results[key] = album
-            detail = f"{album.tracks_count} tracks" if album.tracks_count is not None else "album"
+            detail = (
+                f"{album.tracks_count} tracks"
+                if album.tracks_count is not None
+                else "album"
+            )
             table.add_row("Album", album.title, album.artist, detail, key=key)
         if not event.tracks and not event.albums:
             self.notify("no results")
         else:
             self.log_line(
-                f"search: {len(event.tracks)} track(s), {len(event.albums)} album(s)"
+                f"search on {event.platform}: {len(event.tracks)} track(s),"
+                f" {len(event.albums)} album(s)"
             )
         self.query_one("#tabs", TabbedContent).active = "search-pane"
 
-    @work(thread=True, group="expand", exclusive=True)
-    def expand_result(self, key: str) -> None:
+    @on(DataTable.CellHighlighted, "#results")
+    def result_highlighted(self, event: DataTable.CellHighlighted) -> None:
+        if not self._alive():
+            return
+        key = event.row_key.value or ""
         item = self._results.get(key)
-        if isinstance(item, Track):
-            self.ingest([item], [])
-        elif isinstance(item, Album):
-            try:
-                tracks = self._qobuz.tracks(item)
-            except (ValueError, RuntimeError, httpx.HTTPError, spotapi.ParentException) as error:
-                self.post_message(Notice("error", f"could not fetch album: {error}"))
-                return
-            self.ingest(tracks, [])
+        if item is not None:
+            self._highlight_result = item
+        elif key.startswith("preview:"):
+            self._highlight_result = None
 
-    # --- quality --------------------------------------------------------------
+    # -- notices / selects ----------------------------------------------
 
     @on(Notice)
     def notice(self, event: Notice) -> None:
         if not self._alive():
             return
-        searching = self._widget("#searching", LoadingIndicator)
-        if searching is not None:
-            searching.display = False
+        spinner = self._widget("#searching", LoadingIndicator)
+        if spinner is not None:
+            spinner.display = False
         self.log_line(event.text, error=event.level == "error")
         if event.level == "error":
             self.notify(event.text, severity="error")
 
     @on(Select.Changed, "#quality")
     def quality_changed(self, event: Select.Changed) -> None:
-        quality = event.value
-        if not isinstance(quality, Quality):
+        if self._applying_settings:
             return
-        self._preferred_quality = quality
-        self._settings.quality = next(
-            key for key, value in _QUALITY_KEYS.items() if value == quality
-        )
+        value = event.value
+        if not isinstance(value, str) or value not in _QUALITY_VALUES:
+            return
+        self._settings.quality = value
         save_settings(self._settings)
-        if self._worker is not None:
-            self._worker.set_quality(quality)
-        self.log_line(f"preferred quality: {self._settings.quality}")
+        self.apply_settings(self._settings)
+        self.log_line(f"quality ceiling: {value}")
+
+    @on(Select.Changed, "#platform")
+    def platform_changed(self, event: Select.Changed) -> None:
+        if self._applying_settings:
+            return
+        value = event.value
+        if not isinstance(value, str):
+            return
+        self._settings.metadata_platform = value
+        save_settings(self._settings)
+        self.log_line(f"search platform: {value}")
+
+
+def _search_releases(
+    indexer, acquisition: Acquisition
+) -> tuple[list[Release], str | None]:
+    cache = CandidateCache()
+    releases: list[Release] = []
+    seen: set[str] = set()
+    error: str | None = None
+    for query in search_queries(acquisition):
+        cached = cache.get(query)
+        if cached is None:
+            try:
+                cached = tuple(indexer.search(query))
+            except IndexerError as failure:
+                error = f"indexer error: {failure}"
+                continue
+            except Exception as failure:  # noqa: BLE001 - indexer boundary
+                error = f"indexer error: {type(failure).__name__}: {failure}"
+                continue
+            cache.put(query, cached)
+        for release in cached:
+            identity = release_identity(release)
+            if identity in seen:
+                continue
+            seen.add(identity)
+            releases.append(release)
+    return releases, error
+
+
+def _close(component) -> None:
+    close = getattr(component, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - shutdown is best effort
+            pass
+
+
+# ---------------------------------------------------------------------------
+# App
+# ---------------------------------------------------------------------------
 
 
 class QuaverApp(App):
@@ -1103,42 +1580,118 @@ Screen {
 }
 """
 
-    def action_help_quit(self) -> None:
-        """Ctrl+C: Textual's default only shows a 'use ctrl+q' toast — actually quit."""
-        self.action_quit()
-
     def __init__(
         self,
         settings: Settings | None = None,
         root: str | Path | None = None,
         *,
+        platforms: Mapping[str, MetadataPlatform] | None = None,
+        indexer=None,
         client=None,
-        db_path: Path | None = None,
-        base_source: ByteSource | None = None,
-        lyrics=_UNSET,
-        matcher=None,
-        cli_creds: dict | None = None,
+        importer=None,
+        import_options: ImportOptions | None = None,
+        runner_factory=None,
         player=None,
+        db_path: Path | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings if settings is not None else load_settings()
-        self._player_override = player
         self._root_arg = root
+        self._platforms = platforms or _build_platforms()
+        self._indexer_override = indexer
         self._client_override = client
+        self._importer_override = importer
+        self._import_options_override = import_options
+        self._runner_factory = runner_factory
+        self._player_override = player
         self._db_override = Path(db_path) if db_path is not None else None
-        self._source_override = base_source
-        self._lyrics_override = lyrics
-        self._matcher_override = matcher
-        self._cli_creds = cli_creds
         self._main: MainScreen | None = None
         self._root: Path | None = None
-        self._login_serial = 0
         self._exiting = threading.Event()
         self._debug_keys = os.environ.get("QUAVER_DEBUG_KEYS") == "1"
 
-    def next_login_serial(self) -> int:
-        self._login_serial += 1
-        return self._login_serial
+    # -- services --------------------------------------------------------
+
+    def _quality(self) -> Quality:
+        return _quality(self._settings.quality)
+
+    def _naming(self, root: Path) -> Naming:
+        return Naming(
+            self._settings.dir_template,
+            self._settings.file_template,
+            root=root,
+        )
+
+    def build_services(self, settings: Settings | None = None) -> WorkerServices:
+        settings = settings or self._settings
+        root = Path(settings.download_dir).expanduser()
+        naming = self._naming(root)
+        quality = _quality(settings.quality)
+
+        indexer = self._indexer_override
+        if (
+            indexer is None
+            and settings.indexer_url.strip()
+            and settings.indexer_api_key.strip()
+        ):
+            indexer = LiveTorznab(
+                settings.indexer_url.strip(),
+                settings.indexer_api_key.strip(),
+                categories=indexer_categories(settings),
+                timeout=settings.indexer_timeout,
+            )
+
+        client = self._client_override
+        if client is None and settings.qbittorrent_url.strip() and (
+            settings.qbittorrent_api_key.strip()
+            or (
+                settings.qbittorrent_username.strip()
+                and settings.qbittorrent_password
+            )
+        ):
+            client = QBittorrentClient(
+                QBittorrentConfig(
+                    url=settings.qbittorrent_url.strip(),
+                    username=settings.qbittorrent_username.strip() or None,
+                    password=settings.qbittorrent_password or None,
+                    api_key=settings.qbittorrent_api_key.strip() or None,
+                    category=settings.qbittorrent_category.strip() or None,
+                    save_path=settings.qbittorrent_save_path.strip() or None,
+                )
+            )
+        if indexer is not None and not isinstance(indexer, ParsedIndexer):
+            indexer = ParsedIndexer(indexer)
+
+        lyrics = LrcLib() if settings.lyrics else None
+        options = self._import_options_override or ImportOptions(
+            ceiling=quality,
+            allow_better=settings.allow_better,
+            naming=naming,
+            lyrics=lyrics,
+        )
+        importer = self._importer_override or LibraryImporter(
+            naming, lyrics=lyrics, options=options
+        )
+        torrent_root = (
+            Path(settings.qbittorrent_save_path).expanduser()
+            if settings.qbittorrent_save_path.strip()
+            else Path(tempfile.gettempdir()) / "quaver-torrents"
+        )
+        return WorkerServices(
+            indexer=indexer,
+            client=client,
+            importer=importer,
+            import_options=options,
+            quality=quality,
+            allow_lossy=settings.allow_lossy,
+            allow_better=settings.allow_better,
+            min_seeders=settings.min_seeders,
+            keep_torrents=settings.keep_torrents,
+            torrent_root=torrent_root,
+            runner_factory=self._runner_factory,
+        )
+
+    # -- lifecycle -------------------------------------------------------
 
     async def on_event(self, event: events.Event) -> None:
         if getattr(self, "_debug_keys", False) and isinstance(
@@ -1165,126 +1718,26 @@ Screen {
         self.set_interval(0.5, self._tick)
         normalize_proxy_env()
         signal.signal(signal.SIGTERM, self._on_sigterm)
-        if self._client_override is not None:
-            self.enter_main(self._client_override)
-            return
-        if self._cli_creds is not None:
-            if self._cli_creds.get("mode") == "token":
-                # from_token is pure client-side: skip the worker round-trip so the
-                # first painted frame is already the main screen (no login race).
-                from .login import authenticate
-
-                self.enter_main(authenticate(**self._cli_creds))
-                return
-            # Email flags hit the network; run through the worker thread.
-            self.auto_login(dict(self._cli_creds))
-            return
-        creds = credentials_from_env(self._settings)
-        if creds is None:
-            self.push_screen(LoginScreen(self._settings))
-            return
-        self.auto_login(creds)
+        self.enter_main()
 
     def _tick(self) -> None:
         if self._main is not None:
             self._main._refresh_player()
 
-    @work(thread=True, group="login")
-    def auto_login(self, creds: dict) -> None:
-        """Remembered credentials: retry transient failures before giving up."""
-        import time as _time
-
-        from .login import authenticate
-
-        serial = self.next_login_serial()
-        attempts = 3
-        last_error: Exception | None = None
-        for attempt in range(attempts):
-            if self._exiting.is_set():
-                return
-            try:
-                client = authenticate(**creds)
-                self.post_message(LoginSucceeded(client, serial=serial))
-                return
-            except ValueError as error:
-                # bad credentials: retrying will not help
-                self.post_message(LoginFailed(str(error) or type(error).__name__))
-                return
-            except (RuntimeError, httpx.HTTPError) as error:
-                last_error = error
-                if attempt < attempts - 1:
-                    if self._exiting.wait(1.2):
-                        return
-        self.post_message(
-            LoginFailed(str(last_error) or type(last_error).__name__ if last_error else "login failed")
-        )
-
-    @on(LoginFailed)
-    def login_failed(self, event: LoginFailed) -> None:
-        if self._main is None and not isinstance(self.screen, LoginScreen):
-            self.push_screen(LoginScreen(self._settings))
-            self.notify(f"login failed: {event.reason}", severity="error")
-
-    @on(LoginSucceeded)
-    def login_succeeded(self, event: LoginSucceeded) -> None:
-        if self._main is not None:
-            return
-        if event.serial is not None and event.serial != self._login_serial:
-            return  # stale: a logout happened while this login was in flight
-        if isinstance(self.screen, LoginScreen):
-            self.pop_screen()
-        self.enter_main(event.client)
-        self.call_later(self._ensure_main_visible)
-
-    def _ensure_main_visible(self) -> None:
-        """Late-arriving successful login must still replace the default screen."""
-        if self._main is not None and self.screen is not self._main:
-            self.switch_screen(self._main)
-
-    def logout(self) -> None:
-        """Drop the session, wipe remembered credentials, return to the login screen."""
-        self.next_login_serial()  # invalidate any in-flight login
-        if self._main is not None:
-            self._main.shutdown()
-            self._main = None
-        self._settings.remember = False
-        self._settings.email = ""
-        self._settings.password = ""
-        self._settings.token = ""
-        self._settings.app_id = ""
-        self._settings.app_secret = ""
-        save_settings(self._settings)
-        # Overlay the login screen without unmounting Main: unmounting races
-        # Textual's delayed Header/Select refreshes during shutdown. The hidden
-        # main screen is replaced by a fresh one after the next successful login.
-        self.push_screen(LoginScreen(self._settings))
-        self.notify("logged out — remembered credentials cleared")
-
-    def enter_main(self, client) -> None:
+    def enter_main(self) -> None:
         root = Path(self._root_arg or self._settings.download_dir).expanduser()
         root.mkdir(parents=True, exist_ok=True)
         self._root = root
         db_path = self._db_override or root / ".queue.sqlite3"
-        matcher = (
-            self._matcher_override
-            if self._matcher_override is not None
-            else make_matcher(client)
-        )
-        source = (
-            self._source_override
-            if self._source_override is not None
-            else HttpByteSource()
-        )
-        lyrics = (
-            self._lyrics_override
-            if self._lyrics_override is not _UNSET
-            else (LrcLib() if self._settings.lyrics else None)
-        )
-        quality = _QUALITY_KEYS.get(self._settings.quality, Quality.HIRES_192)
-        naming = Naming(self._settings.dir_template, self._settings.file_template, root=root)
         self._main = MainScreen(
-            client, matcher, source, db_path, root, naming, lyrics, quality,
-            self._settings, player=self._player_override,
+            self._settings,
+            self._platforms,
+            self.build_services(),
+            services_factory=self.build_services,
+            db_path=db_path,
+            root=root,
+            player=self._player_override,
+            runner_factory=self._runner_factory,
         )
         self.push_screen(self._main)
 
@@ -1302,13 +1755,12 @@ Screen {
         self.exit()
 
     def on_unmount(self) -> None:
-        """Safety net for exit paths that bypass action_quit (SIGINT, crash)."""
         try:
             self._cleanup()
-        except Exception:
+        except Exception:  # noqa: BLE001 - teardown safety net
             pass
 
     @on(WorkerEventMessage)
     def worker_event(self, event: WorkerEventMessage) -> None:
         if self._main is not None:
-            self._main.handle_event(event.event)
+            self._main.handle_worker_event(event.event)

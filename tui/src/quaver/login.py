@@ -1,288 +1,398 @@
-"""Login screen: authenticate with email/password or an auth token."""
+"""Service settings screen (formerly the Qobuz login screen).
+
+Quaver no longer logs in to Qobuz.  This modal edits the Torznab indexer and
+qBittorrent endpoints, the library preferences, and can test both services
+without blocking the UI.
+"""
 
 from __future__ import annotations
 
-import os
+from collections.abc import Callable
 
-import httpx
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Container, Horizontal, Vertical
-from textual.message import Message
-from textual.screen import Screen
-from textual.widgets import Button, Input, Label, RadioButton, RadioSet, Static, Switch
 from textual.binding import Binding
+from textual.containers import Container, Horizontal, VerticalScroll
+from textual.message import Message
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, Label, Select, Static, Switch
 
-from qobuz_downloader.qobuz import LiveQobuz
+from qobuz_downloader.torrent import (
+    AuthenticationError,
+    LiveTorznab,
+    QBittorrentClient,
+    QBittorrentConfig,
+    TorznabIndexer,
+)
 
-from . import __version__
 from .input import SafeInput
-from .settings import Settings, save as save_settings
+from .settings import Settings, indexer_categories
+
+_QUALITY_OPTIONS = [
+    ("CD (16/44.1)", "cd"),
+    ("Hi-Res 96 (24/96)", "hires96"),
+    ("Hi-Res 192 (24/192)", "hires"),
+]
+_PLATFORM_OPTIONS = [
+    ("Deezer", "deezer"),
+    ("Qobuz", "qobuz"),
+    ("Tidal", "tidal"),
+]
 
 
-class LoginInput(SafeInput):
-    """Login text field: Ctrl+C quits, Ctrl+H deletes like Backspace."""
+# ---------------------------------------------------------------------------
+# Service builders and probes (monkeypatched by offline tests)
+# ---------------------------------------------------------------------------
 
 
-class LoginSucceeded(Message):
-    def __init__(self, client: LiveQobuz, serial: int | None = None) -> None:
+def build_indexer(settings: Settings) -> LiveTorznab:
+    if not settings.indexer_url.strip():
+        raise ValueError("Torznab URL is not set")
+    if not settings.indexer_api_key.strip():
+        raise ValueError("Torznab API key is not set")
+    return LiveTorznab(
+        settings.indexer_url.strip(),
+        settings.indexer_api_key.strip(),
+        categories=indexer_categories(settings),
+        timeout=settings.indexer_timeout,
+    )
+
+
+def build_client(settings: Settings) -> QBittorrentClient:
+    if not settings.qbittorrent_url.strip():
+        raise ValueError("qBittorrent URL is not set")
+    if not settings.qbittorrent_api_key.strip() and not (
+        settings.qbittorrent_username.strip()
+        and settings.qbittorrent_password
+    ):
+        raise ValueError(
+            "qBittorrent needs a username and password, or an API key"
+        )
+    return QBittorrentClient(
+        QBittorrentConfig(
+            url=settings.qbittorrent_url.strip(),
+            username=settings.qbittorrent_username.strip() or None,
+            password=settings.qbittorrent_password or None,
+            api_key=settings.qbittorrent_api_key.strip() or None,
+            category=settings.qbittorrent_category.strip() or None,
+            save_path=settings.qbittorrent_save_path.strip() or None,
+        )
+    )
+
+
+def test_indexer(settings: Settings) -> str:
+    """Probe the Torznab endpoint; return a short success message."""
+    indexer: TorznabIndexer | None = None
+    try:
+        indexer = build_indexer(settings)
+        caps = getattr(indexer, "caps", None)
+        if callable(caps):
+            caps()
+        else:  # a minimal fake still makes one request
+            indexer.search("")
+        return "indexer OK"
+    finally:
+        close = getattr(indexer, "close", None)
+        if callable(close):
+            close()
+
+
+def test_qbittorrent(settings: Settings) -> str:
+    """Probe qBittorrent; return the application version on success."""
+    client: QBittorrentClient | None = None
+    try:
+        client = build_client(settings)
+        version = client.version()
+        return f"qBittorrent OK ({version})"
+    except AuthenticationError:
+        raise ValueError("qBittorrent rejected the credentials") from None
+    finally:
+        if client is not None:
+            client.close()
+
+
+class TestFinished(Message):
+    def __init__(self, service: str, ok: bool, text: str) -> None:
         super().__init__()
-        self.client = client
-        self.serial = serial
+        self.service = service
+        self.ok = ok
+        self.text = text
 
 
-class LoginFailed(Message):
-    def __init__(self, reason: str) -> None:
-        super().__init__()
-        self.reason = reason
+class ServiceSettingsScreen(ModalScreen[Settings | None]):
+    """Edit services and library preferences; ``dismiss(Settings)`` on save."""
 
-def authenticate(
-    mode: str,
-    email: str = "",
-    password: str = "",
-    app_id: str = "",
-    app_secret: str = "",
-    token: str = "",
-) -> LiveQobuz:
-    if mode == "token":
-        if not (app_id and app_secret and token):
-            raise ValueError("token sign-in needs app id, app secret and user auth token")
-        return LiveQobuz.from_token(app_id, app_secret, token)
-    if not (email and password):
-        raise ValueError("enter an email and password")
-    client = LiveQobuz()
-    client.login(email, password)
-    return client
-
-
-def credentials_from_env(settings: Settings) -> dict | None:
-    """Credentials from the environment, falling back to remembered settings."""
-    token = os.environ.get("QOBUZ_USER_AUTH_TOKEN")
-    app_id = os.environ.get("QOBUZ_APP_ID")
-    app_secret = os.environ.get("QOBUZ_APP_SECRET")
-    if token and app_id and app_secret:
-        return {"mode": "token", "app_id": app_id, "app_secret": app_secret, "token": token}
-    if settings.token and settings.app_id and settings.app_secret:
-        return {
-            "mode": "token",
-            "app_id": settings.app_id,
-            "app_secret": settings.app_secret,
-            "token": settings.token,
-        }
-    email = os.environ.get("QOBUZ_EMAIL") or settings.email
-    password = os.environ.get("QOBUZ_PASSWORD") or settings.password
-    if email and password:
-        return {"mode": "email", "email": email, "password": password}
-    return None
-
-
-class LoginScreen(Screen):
     BINDINGS = [
-        ("ctrl+c", "app.quit", "Quit"),
-        ("ctrl+q", "app.quit", "Quit"),
-        ("down", "app.focus_next", "Next field"),
-        ("up", "app.focus_previous", "Previous field"),
+        Binding("escape", "cancel", "Cancel"),
+        ("ctrl+s", "save", "Save"),
     ]
-    AUTO_FOCUS = "#mode"
 
     CSS = """
-#login-grid {
+#service-grid {
     align: center middle;
 }
 
-.login-box {
-    width: 76;
-    height: auto;
+#service-box {
+    width: 96;
+    height: 46;
     padding: 1 2;
     border: round $accent;
 }
 
-.login-title {
+.service-title {
     text-style: bold;
     margin-bottom: 1;
 }
 
-#mode {
+.section {
+    color: $accent;
+    text-style: bold;
+    margin: 1 0 0 0;
+}
+
+#service-box Input {
     margin-bottom: 1;
 }
 
-#email-row, #token-row {
+.row {
     height: auto;
     margin-bottom: 1;
 }
 
-#email-row Input, #token-row Input {
+.row Input {
     width: 1fr;
 }
 
-#options {
-    height: auto;
-    margin-bottom: 1;
+.row-label {
+    width: 22;
+    color: $text-muted;
 }
 
-#dir {
-    width: 1fr;
-}
-
-.remember {
-    width: auto;
-    height: auto;
+.toggle-label {
     margin-left: 1;
 }
 
-.remember-label {
-    margin-left: 1;
+.buttons {
+    height: auto;
+    margin-top: 1;
 }
 
-#error {
+.buttons Button {
+    margin-right: 1;
+}
+
+#test-result {
+    height: 2;
+    margin-top: 1;
+}
+
+#test-result.ok {
+    color: $success;
+}
+
+#test-result.fail {
     color: $error;
-    margin-top: 1;
-}
-
-#hint {
-    color: $text-muted;
-    margin-top: 1;
-}
-
-#hint2 {
-    color: $text-muted;
-}
-
-#login {
-    margin-top: 1;
-}
-
-
-#token-row {
-    display: none;
 }
 """
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        indexer_probe: Callable[[Settings], str] = test_indexer,
+        client_probe: Callable[[Settings], str] = test_qbittorrent,
+    ) -> None:
         super().__init__()
         self._settings = settings
+        self._indexer_probe = indexer_probe
+        self._client_probe = client_probe
+        self._probes: dict[str, Callable[[Settings], str]] = {
+            "indexer": indexer_probe,
+            "qbittorrent": client_probe,
+        }
+
+    # -- layout ---------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Container(
-            Vertical(
-                Static(f"Sign in to Qobuz  ·  quaver {__version__}", classes="login-title"),
-                RadioSet(
-                    RadioButton("Email & password", id="mode-email", value=True),
-                    RadioButton("Auth token", id="mode-token"),
-                    id="mode",
-                ),
-                Horizontal(
-                    LoginInput(placeholder="email", id="email", value=self._settings.email),
-                    LoginInput(
-                        placeholder="password",
-                        password=True,
-                        id="password",
-                        value=self._settings.password,
-                    ),
-                    id="email-row",
-                ),
-                Horizontal(
-                    LoginInput(placeholder="app id", id="app-id", value=self._settings.app_id),
-                    LoginInput(
-                        placeholder="app secret",
-                        password=True,
-                        id="app-secret",
-                        value=self._settings.app_secret,
-                    ),
-                    LoginInput(
-                        placeholder="user auth token",
-                        password=True,
-                        id="token",
-                        value=self._settings.token,
-                    ),
-                    id="token-row",
-                ),
-                Horizontal(
-                    LoginInput(
-                        placeholder="download directory",
-                        id="dir",
-                        value=self._settings.download_dir,
-                    ),
-                    Horizontal(
-                        Switch(value=self._settings.remember, id="remember"),
-                        Label("remember me", classes="remember-label"),
-                        classes="remember",
-                    ),
-                    id="options",
-                ),
-                Button("Log in", variant="primary", id="login"),
-                Label("", id="error"),
-                Label(
-                    "Shift+paste to paste here · Ctrl+V only pastes in-app copies",
-                    id="hint",
-                ),
-                Label(
-                    "Skip login: QOBUZ_* env vars or --token flags (see --help)",
-                    id="hint2",
-                ),
-                classes="login-box",
-            ),
-            id="login-grid",
+        s = self._settings
+        with Container(id="service-grid"):
+            with VerticalScroll(id="service-box"):
+                yield Static("Service settings", classes="service-title")
+
+                yield Static("Library", classes="section")
+                yield self._field("download directory", "download-dir", s.download_dir)
+                yield self._field("directory template", "dir-template", s.dir_template)
+                yield self._field("file template", "file-template", s.file_template)
+                with Horizontal(classes="row"):
+                    yield Label("quality ceiling", classes="row-label")
+                    yield Select(
+                        _QUALITY_OPTIONS,
+                        value=s.quality if s.quality in {v for _, v in _QUALITY_OPTIONS} else "hires",
+                        allow_blank=False,
+                        id="quality",
+                    )
+                with Horizontal(classes="row"):
+                    yield Label("min seeders", classes="row-label")
+                    yield SafeInput(value=str(s.min_seeders), id="min-seeders")
+                with Horizontal(classes="row"):
+                    yield Switch(value=s.lyrics, id="lyrics")
+                    yield Label("save .lrc lyrics", classes="toggle-label")
+                    yield Switch(value=s.keep_torrents, id="keep-torrents")
+                    yield Label("keep torrents seeding", classes="toggle-label")
+
+                yield Static("Search", classes="section")
+                with Horizontal(classes="row"):
+                    yield Label("metadata platform", classes="row-label")
+                    yield Select(
+                        _PLATFORM_OPTIONS,
+                        value=s.metadata_platform
+                        if s.metadata_platform in {v for _, v in _PLATFORM_OPTIONS}
+                        else "deezer",
+                        allow_blank=False,
+                        id="metadata-platform",
+                    )
+
+                yield Static("Torznab indexer", classes="section")
+                yield self._field("URL", "indexer-url", s.indexer_url)
+                yield self._field(
+                    "API key", "indexer-api-key", s.indexer_api_key, password=True
+                )
+                yield self._field(
+                    "categories", "indexer-categories", s.indexer_categories
+                )
+
+                yield Static("qBittorrent", classes="section")
+                yield self._field("URL", "qbittorrent-url", s.qbittorrent_url)
+                yield self._field(
+                    "username", "qbittorrent-username", s.qbittorrent_username
+                )
+                yield self._field(
+                    "password",
+                    "qbittorrent-password",
+                    s.qbittorrent_password,
+                    password=True,
+                )
+                yield self._field(
+                    "API key",
+                    "qbittorrent-api-key",
+                    s.qbittorrent_api_key,
+                    password=True,
+                )
+                yield self._field(
+                    "category", "qbittorrent-category", s.qbittorrent_category
+                )
+                yield self._field(
+                    "save path", "qbittorrent-save-path", s.qbittorrent_save_path
+                )
+
+                with Horizontal(classes="buttons"):
+                    yield Button("Save", variant="primary", id="save")
+                    yield Button("Cancel", id="cancel")
+                    yield Button("Test indexer", id="test-indexer")
+                    yield Button("Test qBittorrent", id="test-qbittorrent")
+                yield Label("", id="test-result")
+
+    @staticmethod
+    def _field(
+        placeholder: str, widget_id: str, value: str, *, password: bool = False
+    ) -> Horizontal:
+        return Horizontal(
+            Label(placeholder, classes="row-label"),
+            SafeInput(value=value, password=password, id=widget_id),
+            classes="row",
         )
 
-    @on(RadioSet.Changed, "#mode")
-    def mode_changed(self, event: RadioSet.Changed) -> None:
-        token_mode = event.pressed.id == "mode-token"
-        self.query_one("#email-row", Horizontal).display = not token_mode
-        self.query_one("#token-row", Horizontal).display = token_mode
-        # Drop focus straight into the first field of the revealed row so the
-        # user can start typing immediately; arrow keys walk the form from there.
-        self.query_one("#app-id" if token_mode else "#email", Input).focus()
+    # -- reading the form ----------------------------------------------
 
-    @on(Button.Pressed, "#login")
-    def login_pressed(self) -> None:
-        self.start_login()
+    def _value(self, widget_id: str) -> str:
+        return self.query_one(f"#{widget_id}", Input).value.strip()
 
-    @on(Input.Submitted)
-    def submit_anywhere(self) -> None:
-        self.start_login()
-
-    def start_login(self) -> None:
-        token_mode = self.query_one("#mode-token", RadioButton).value
-        button = self.query_one("#login", Button)
-        button.disabled = True
-        self._settings.download_dir = (
-            self.query_one("#dir", Input).value.strip() or self._settings.download_dir
-        )
-        self._settings.remember = self.query_one("#remember", Switch).value
-        if token_mode:
-            args = {
-                "mode": "token",
-                "app_id": self.query_one("#app-id", Input).value.strip(),
-                "app_secret": self.query_one("#app-secret", Input).value.strip(),
-                "token": self.query_one("#token", Input).value.strip(),
-            }
-        else:
-            args = {
-                "mode": "email",
-                "email": self.query_one("#email", Input).value.strip(),
-                "password": self.query_one("#password", Input).value,
-            }
-        self.authenticate(**args)
-
-    @work(thread=True, group="login")
-    def authenticate(self, **args) -> None:
+    def collect(self) -> Settings:
+        s = self._settings
+        s.download_dir = self._value("download-dir") or s.download_dir
+        s.dir_template = self._value("dir-template") or s.dir_template
+        s.file_template = self._value("file-template") or s.file_template
+        quality = self.query_one("#quality", Select).value
+        if isinstance(quality, str):
+            s.quality = quality
         try:
-            client = authenticate(**args)
-        except (ValueError, RuntimeError, httpx.HTTPError) as error:
-            self.post_message(LoginFailed(str(error) or type(error).__name__))
-            return
-        if self._settings.remember:
-            for key, value in args.items():
-                if key != "mode":
-                    setattr(self._settings, key, value)
-        save_settings(self._settings)
-        self.post_message(LoginSucceeded(client, serial=self.app.next_login_serial()))
+            seeders = int(self._value("min-seeders"))
+        except ValueError:
+            seeders = s.min_seeders
+        s.min_seeders = max(0, seeders)
+        s.lyrics = self.query_one("#lyrics", Switch).value
+        s.keep_torrents = self.query_one("#keep-torrents", Switch).value
+        platform = self.query_one("#metadata-platform", Select).value
+        if isinstance(platform, str):
+            s.metadata_platform = platform
+        s.indexer_url = self._value("indexer-url")
+        s.indexer_api_key = self._value("indexer-api-key")
+        s.indexer_categories = self._value("indexer-categories")
+        s.qbittorrent_url = self._value("qbittorrent-url")
+        s.qbittorrent_username = self._value("qbittorrent-username")
+        # Passwords are taken verbatim: stripping a password changes it.
+        s.qbittorrent_password = self.query_one(
+            "#qbittorrent-password", Input
+        ).value
+        s.qbittorrent_api_key = self.query_one(
+            "#qbittorrent-api-key", Input
+        ).value.strip()
+        s.qbittorrent_category = self._value("qbittorrent-category")
+        s.qbittorrent_save_path = self._value("qbittorrent-save-path")
+        return s
 
-    @on(LoginFailed)
-    def login_failed(self, event: LoginFailed) -> None:
-        self.query_one("#error", Label).update(f"login failed: {event.reason}")
-        button = self.query_one("#login", Button)
-        button.disabled = False
-        button.focus()
-        event.stop()
+    # -- actions --------------------------------------------------------
+
+    @on(Button.Pressed, "#save")
+    def save_pressed(self) -> None:
+        self.action_save()
+
+    def action_save(self) -> None:
+        self.dismiss(self.collect())
+
+    @on(Button.Pressed, "#cancel")
+    def cancel_pressed(self) -> None:
+        self.action_cancel()
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#test-indexer")
+    def test_indexer_pressed(self) -> None:
+        self._start_test("indexer")
+
+    @on(Button.Pressed, "#test-qbittorrent")
+    def test_qbittorrent_pressed(self) -> None:
+        self._start_test("qbittorrent")
+
+    def _start_test(self, service: str) -> None:
+        self._set_result("testing…", ok=None)
+        self._run_test(service, self.collect())
+
+    @work(thread=True, group="service-test", exclusive=True)
+    def _run_test(self, service: str, snapshot: Settings) -> None:
+        def probe() -> str:
+            return self._probes[service](snapshot)
+
+        try:
+            text = probe()
+        except Exception as error:  # noqa: BLE001 - shown to the user
+            self.post_message(
+                TestFinished(service, False, str(error) or type(error).__name__)
+            )
+            return
+        self.post_message(TestFinished(service, True, text))
+
+    @on(TestFinished)
+    def test_finished(self, event: TestFinished) -> None:
+        label = "indexer" if event.service == "indexer" else "qBittorrent"
+        prefix = "PASS" if event.ok else "FAIL"
+        self._set_result(f"{prefix}: {label} — {event.text}", ok=event.ok)
+
+    def _set_result(self, text: str, *, ok: bool | None) -> None:
+        try:
+            widget = self.query_one("#test-result", Label)
+        except Exception:
+            return
+        widget.update(text)
+        widget.set_classes("ok" if ok else "fail" if ok is False else "")

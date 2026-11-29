@@ -273,6 +273,18 @@ class QobuzMetadata:
                 tracks.extend(self.album_tracks(album_id))
         return tracks
 
+    # -- catalog search (TUI search tab) ---------------------------------
+
+    def search_tracks(self, query: str, limit: int = 50) -> list[Track]:
+        payload = self._call("track/search", query=query, limit=limit)
+        items = self._items(payload.get("tracks"))
+        return [self._track(item) for item in items]
+
+    def search_albums(self, query: str, limit: int = 25) -> list[Album]:
+        payload = self._call("album/search", query=query, limit=limit)
+        items = self._items(payload.get("albums"))
+        return [self._album(item) for item in items]
+
     def playlist(self, native_id: str) -> Playlist:
         key = str(native_id)
         if key in self._playlists:

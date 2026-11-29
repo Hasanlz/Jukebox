@@ -31,7 +31,7 @@ import stat
 import subprocess
 import tempfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
@@ -188,6 +188,19 @@ class ImportOptions:
     max_archive_depth: int = _DEFAULT_MAX_DEPTH
     max_archive_members: int = _DEFAULT_MAX_MEMBERS
     temp_dir: Path | None = None
+    #: Called between files.  Returning true raises :class:`ImportCancelled`
+    #: before the next file is written; files already imported stay in place
+    #: and a re-run skips them, so the interruption is safe and idempotent.
+    cancel: Callable[[], bool] | None = None
+
+
+class ImportCancelled(KeyboardInterrupt):
+    """Raised between files when the caller asks to stop an import.
+
+    It deliberately derives from ``BaseException`` rather than ``Exception``:
+    the acquisition runner reports exceptions as import failures, while a
+    user-requested hold must leave the wanted rows pending for the next run.
+    """
 
 
 @runtime_checkable
@@ -1434,6 +1447,8 @@ class LibraryImporter:
         claimed: dict[Path, str] = {}
         source = options.source or HttpByteSource()
         for item in assigned:
+            if options.cancel is not None and options.cancel():
+                raise ImportCancelled("import cancelled between files")
             track = resolved[item.group.key]
             if item.candidate is None:
                 reason = item.reason or "missing track"

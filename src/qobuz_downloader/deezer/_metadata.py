@@ -322,3 +322,38 @@ class DeezerMetadata:
 
     def cover_url(self, item: Track | Album | Artist | Playlist) -> str | None:
         return _optional_text(getattr(item, "cover_url", None))
+
+    # -- catalog search (TUI search tab) ---------------------------------
+
+    def _search(self, path: str, query: str, limit: int) -> Mapping[str, Any]:
+        response = self._http.get(
+            f"{_API}/{path}", params={"q": query, "limit": limit}
+        )
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            raise DeezerMetadataError(
+                f"deezer search: HTTP {response.status_code}"
+            ) from error
+        payload = response.json()
+        _raise_for_payload(payload, path)
+        if not isinstance(payload, Mapping):
+            raise DeezerMetadataError("deezer search: unexpected payload")
+        return payload
+
+    def search_tracks(self, query: str, limit: int = 50) -> list[Track]:
+        payload = self._search("search", query, limit)
+        return [
+            self._track(item)
+            for item in payload.get("data") or []
+            if isinstance(item, Mapping)
+        ]
+
+    def search_albums(self, query: str, limit: int = 25) -> list[Album]:
+        payload = self._search("search/album", query, limit)
+        return [
+            self._album(item)
+            for item in payload.get("data") or []
+            if isinstance(item, Mapping)
+        ]
+

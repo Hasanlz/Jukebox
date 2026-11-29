@@ -134,6 +134,9 @@ class Queue(ABC):
     def candidates(self, acquisition_id: str) -> list[Candidate]: ...
 
     @abstractmethod
+    def clear_candidates(self, acquisition_id: str) -> None: ...
+
+    @abstractmethod
     def record_torrent(self, torrent: TorrentRecord) -> None: ...
 
     @abstractmethod
@@ -331,6 +334,12 @@ class InMemoryQueue(Queue):
             for (owner, _), candidate in self._candidates.items()
             if owner == acquisition_id
         ]
+
+    def clear_candidates(self, acquisition_id: str) -> None:
+        for key in [
+            key for key in self._candidates if key[0] == acquisition_id
+        ]:
+            del self._candidates[key]
 
     def record_torrent(self, torrent: TorrentRecord) -> None:
         self._torrents[torrent.info_hash] = torrent
@@ -798,6 +807,13 @@ class SqliteQueue(Queue):
             )
             for row in rows
         ]
+
+    def clear_candidates(self, acquisition_id: str) -> None:
+        with self._db:
+            self._db.execute(
+                "DELETE FROM candidates WHERE acquisition_id = ?",
+                (acquisition_id,),
+            )
 
     def record_torrent(self, torrent: TorrentRecord) -> None:
         with self._db:

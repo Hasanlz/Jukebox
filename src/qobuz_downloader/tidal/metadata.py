@@ -218,6 +218,40 @@ class TidalMetadata:
     ) -> str | None:
         return getattr(item, "cover_url", None) or None
 
+    # -- catalog search (TUI search tab) ---------------------------------
+
+    def search_tracks(self, query: str, limit: int = 50) -> list[Track]:
+        payload = self._get(
+            "search",
+            subject="tidal search",
+            query=query,
+            types="tracks",
+            limit=limit,
+        )
+        items = (payload.get("tracks") or {}).get("items") or []
+        tracks: list[Track] = []
+        for raw in items:
+            item = _unwrap(raw)
+            if item is not None and item.get("id") is not None:
+                tracks.append(self._track(item))
+        return tracks
+
+    def search_albums(self, query: str, limit: int = 25) -> list[Album]:
+        payload = self._get(
+            "search",
+            subject="tidal search",
+            query=query,
+            types="albums",
+            limit=limit,
+        )
+        items = (payload.get("albums") or {}).get("items") or []
+        albums: list[Album] = []
+        for raw in items:
+            item = _unwrap(raw)
+            if item is not None and item.get("id") is not None:
+                albums.append(self._album(item, str(item["id"])))
+        return albums
+
     # -- request plumbing -------------------------------------------------
 
     def _get(self, path: str, *, subject: str, **params: Any) -> Any:
