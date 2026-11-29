@@ -226,6 +226,65 @@ class LiveTorznab:
         # The loop always returns or raises; this is only for type checkers.
         raise AssertionError("unreachable")
 
+    def caps(self) -> None:
+        """Fetch the Torznab capabilities document to validate the endpoint.
+
+        Used once at startup so a wrong URL or key fails with a clear message
+        before any metadata URL is fetched.  The document itself is not needed;
+        a successful, well-formed ``<caps>`` response is the check.
+        """
+
+        params = {"t": "caps"}
+        if self._api_key:
+            params["apikey"] = self._api_key
+        target = _request_url(self._url, params)
+        try:
+            response = self._http.get(target)
+        except httpx.HTTPError as error:
+            detail = redact(f"{type(error).__name__}: {error}", self._api_key)
+            raise IndexerError(
+                f"indexer error: {detail}", retryable=True
+            ) from None
+
+        status = response.status_code
+        if status in (401, 403):
+            raise IndexerError(
+                "indexer error: check TORRENT_INDEXER_API_KEY"
+            ) from None
+        if status >= 400:
+            raise IndexerError(
+                f"indexer error: HTTP {status} from the capabilities request",
+                retryable=status == 429 or status >= 500,
+            ) from None
+
+        try:
+            root = ET.fromstring(response.content)
+        except ET.ParseError:
+            raise IndexerError(
+                "indexer error: malformed capabilities response: "
+                f"{_excerpt(response.content, self._api_key)}"
+            ) from None
+        error_element = _find_first(root, "error")
+        if error_element is not None:
+            code = (error_element.get("code") or "").strip()
+            if code in {"100", "101", "102"}:
+                raise IndexerError(
+                    "indexer error: check TORRENT_INDEXER_API_KEY"
+                ) from None
+            description = (
+                error_element.get("description")
+                or _text(error_element)
+                or "unknown error"
+            )
+            raise IndexerError(
+                f"indexer error: {redact(description, self._api_key)}"
+            ) from None
+        if _local(root.tag) != "caps":
+            raise IndexerError(
+                "indexer error: not a Torznab capabilities document: "
+                f"{_excerpt(response.content, self._api_key)}"
+            )
+
     def close(self) -> None:
         if self._owns_http:
             self._http.close()
