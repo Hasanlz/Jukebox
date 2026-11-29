@@ -5,6 +5,16 @@ here, never the concrete clients, so tests and a future Transmission
 backend can substitute their own.
 """
 
+from qobuz_downloader.torrent._planner import AcquisitionPlan, plan
+from qobuz_downloader.torrent._acquire import (
+    MAX_CONSECUTIVE_FAILURES,
+    AcquisitionRunner,
+    ImportResult,
+    ImportedTrack,
+    Importer,
+    ProgressEvent,
+    RunReport,
+)
 from qobuz_downloader.torrent._indexer import (
     DEFAULT_CATEGORIES,
     IndexerError,
@@ -51,17 +61,25 @@ from qobuz_downloader.torrent._release import (
 )
 
 __all__ = [
+    "AcquisitionPlan",
+    "AcquisitionRunner",
     "AuthenticationError",
     "CandidateCache",
     "DEFAULT_CATEGORIES",
+    "ImportResult",
+    "ImportedTrack",
+    "Importer",
     "IndexerError",
     "LiveTorznab",
     "MATCH_THRESHOLD",
+    "MAX_CONSECUTIVE_FAILURES",
     "ParsedRelease",
+    "ProgressEvent",
     "QBittorrentClient",
     "QBittorrentConfig",
     "QBittorrentError",
     "RankedRelease",
+    "RunReport",
     "Selection",
     "TorrentClient",
     "TorrentComplete",
@@ -83,6 +101,7 @@ __all__ = [
     "normalize_info_hash",
     "parse_release",
     "parse_torznab",
+    "plan",
     "redact",
     "score_album",
     "score_track",
