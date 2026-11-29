@@ -1,6 +1,6 @@
 # 08 — Release-name parser and quality classifier
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/11
 Type: task
 Blocked by: 01
