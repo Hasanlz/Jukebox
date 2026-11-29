@@ -998,3 +998,37 @@ def test_ambiguous_keyword_without_a_music_shape_is_still_not_music():
     ):
         assert parse(title).not_music is True, title
 
+
+# ---------------------------------------------------------------------------
+# Issue #21: a year inside an artist or album title is not release metadata
+# ---------------------------------------------------------------------------
+
+_YEAR_LIKE_TITLES = [
+    ("Taylor Swift - 1989 [FLAC 24-96]", "Taylor Swift", "1989", None),
+    ("Prince - 1999 [FLAC 16-44]", "Prince", "1999", None),
+    ("Artist - 1985 [FLAC 16-44]", "Artist", "1985", None),
+    ("The 1975 - Somebody Else [FLAC 16-44]", "The 1975", "Somebody Else", None),
+    (
+        "Taylor Swift - 1989 (Taylor's Version) [FLAC 24-96]",
+        "Taylor Swift",
+        "1989 (Taylor's Version)",
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize("title, artist, album, year", _YEAR_LIKE_TITLES)
+def test_year_like_artist_and_album_titles_survive_parsing(title, artist, album, year):
+    parsed = parse(title)
+    assert parsed.artist == artist, title
+    assert parsed.album == album, title
+    assert parsed.year == year, title
+
+
+def test_year_metadata_is_still_extracted_next_to_a_year_like_album():
+    parsed = parse("Artist - 1989 (1989) [FLAC 24/96]")
+    assert parsed.artist == "Artist"
+    assert parsed.album == "1989"
+    assert parsed.year == 1989
+
+

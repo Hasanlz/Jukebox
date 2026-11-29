@@ -537,12 +537,33 @@ def _extract_year(raw: str) -> int | None:
     # Space-delimited year in a title that also names technical metadata or a
     # scene group is the common "Artist - Album 2019 FLAC" /
     # "Artist - Album - 2019 - GROUP" shape.  A bare album number is left
-    # alone otherwise.
+    # alone otherwise.  A year that is the whole album title ("Taylor Swift -
+    # 1989") or part of the artist name ("The 1975") is never metadata.
     if _has_technical_token(raw) or _extract_group(raw) is not None:
-        years = [int(match.group(1)) for match in _YEAR_RE.finditer(raw)]
-        if years:
-            return years[-1]
+        for match in reversed(list(_YEAR_RE.finditer(raw))):
+            if _year_is_release_metadata(raw, match):
+                return int(match.group(1))
     return None
+
+
+def _year_is_release_metadata(raw: str, match: re.Match[str]) -> bool:
+    """Whether this year occurrence is release metadata rather than a title.
+
+    The check runs before the year is stripped, so it can look at the segment
+    the year lives in.  A year inside the leading ``Artist`` segment belongs to
+    the performer's name; a year that is the entire album segment belongs to
+    the album title.  Edition/bracket/technical text around it is metadata.
+    """
+    separator = _MUSIC_SEPARATOR_RE.search(raw)
+    if separator is not None and match.start() < separator.end():
+        return False
+
+    album = raw[separator.end() :] if separator is not None else raw
+    residue = _BRACKET_RE.sub(" ", album)
+    residue = _strip_info_tokens(residue)
+    residue = re.sub(rf"(?<!\d){match.group(1)}(?!\d)", " ", residue)
+    return bool(residue.strip(" -–—_.:,"))
+
 
 
 def _extract_editions(raw: str) -> tuple[str, ...]:
@@ -748,29 +769,28 @@ def _split_artist_album(
         if scene is not None:
             return scene
 
-    cleaned = _strip_info_tokens(core, year=year, remove_year=True)
+    cleaned = _strip_info_tokens(core, year=year, remove_year=False)
     if group:
         cleaned = re.sub(
             rf"(?<![A-Za-z0-9]){re.escape(group)}(?![A-Za-z0-9])", " ", cleaned
         )
         cleaned = _strip_info_tokens(cleaned, year=year, remove_year=False)
-    cleaned = re.sub(r"[\(\)\[\]\{\}]", " ", cleaned)
     cleaned = _clean_piece(cleaned)
     if not cleaned:
         return None, None
 
-    separator = re.search(r"\s+-\s+|\s*[–—]\s*", cleaned)
+    separator = _MUSIC_SEPARATOR_RE.search(cleaned)
     if separator:
         artist = _clean_piece(cleaned[: separator.start()])
         album = _clean_piece(cleaned[separator.end() :])
         album = _clean_piece(
-            _strip_info_tokens(album, year=year, remove_year=False)
+            _strip_info_tokens(album, year=year, remove_year=True)
         )
         return artist, album
 
     # No reliable performer separator: keep the whole string as the album
     # rather than inventing an artist.
-    album = _clean_piece(_strip_info_tokens(cleaned, year=year, remove_year=False))
+    album = _clean_piece(_strip_info_tokens(cleaned, year=year, remove_year=True))
     return None, album
 
 
@@ -921,9 +941,26 @@ def _clean_piece(text: str | None) -> str | None:
     if text is None:
         return None
     cleaned = re.sub(r"\s+", " ", text).strip()
-    cleaned = re.sub(r"^[\(\[]+\s*|\s*[\)\]]+$", "", cleaned).strip()
+    # Keep balanced groups intact: "1989 (Taylor's Version)" is an album
+    # title, not stray punctuation.  Only unmatched brackets are erased.
+    if not _brackets_balanced(cleaned):
+        cleaned = re.sub(r"[\(\)\[\]\{\}]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     cleaned = cleaned.strip(" -–—_.:,;")
     return cleaned or None
+
+
+def _brackets_balanced(text: str) -> bool:
+    stack: list[str] = []
+    closing = {")": "(", "]": "[", "}": "{"}
+    for char in text:
+        if char in "([{":
+            stack.append(char)
+        elif char in closing:
+            if not stack or stack.pop() != closing[char]:
+                return False
+    return not stack
+
 
 
 def _has_technical_token(text: str) -> bool:
