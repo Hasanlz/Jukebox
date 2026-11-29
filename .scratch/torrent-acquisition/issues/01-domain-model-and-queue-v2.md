@@ -1,6 +1,6 @@
 # 01 — Torrent-native domain model and queue v2
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/4
 Type: task
 Blocked by: none
