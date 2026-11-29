@@ -64,9 +64,11 @@ from qobuz_downloader.torrent import (
     search_queries,
 )
 from qobuz_downloader.torrent._match import (
+    MATCH_THRESHOLD,
     CandidateCache,
     Selection,
     _looks_like_pack,
+    score_track,
 )
 
 log = logging.getLogger("qobuz_downloader")
@@ -416,7 +418,16 @@ def _uses_album_pack_for_one_track(
         return False
     if release is None or not release.parsed:
         return False
-    return _looks_like_pack(release.parsed)
+    if _looks_like_pack(release.parsed):
+        return True
+    # A pack's track count is often unknown before download, so the release
+    # cannot declare itself a pack.  In that case the matcher reaches it as an
+    # album: the release does not match the wanted track title, but it does
+    # match the named album.  That match path is itself evidence of the
+    # fallback; an ordinary single-track release matches the track title.
+    return bool(acquisition.album) and (
+        score_track(release, acquisition) < MATCH_THRESHOLD
+    )
 
 
 # ---------------------------------------------------------------------------

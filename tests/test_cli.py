@@ -836,6 +836,39 @@ def test_single_track_satisfied_by_an_album_pack_reports_the_fallback(
     ) in captured.out
 
 
+def test_album_pack_with_unknown_track_count_still_reports_the_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    # The indexer may not state a track count before download, so the release
+    # cannot declare itself a pack.  It is still an album pack: the matcher
+    # reached it through the album title, not the wanted track title.
+    configure_env(monkeypatch)
+    indexer = FakeIndexer([release("Artist - Album (2020) [FLAC 16/44.1]")])
+    wire(
+        monkeypatch,
+        platform=spotify_track_platform(),
+        indexer=indexer,
+        client=FakeClient(),
+        importer=FakeImporter(),
+    )
+
+    code = cli.main(
+        [
+            SPOTIFY_TRACK,
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(tmp_path / "q.sqlite3"),
+            "--quality",
+            "cd",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "album pack for a single track" in captured.out
+
+
 def test_single_track_release_is_not_reported_as_an_album_pack(
     tmp_path, monkeypatch, capsys
 ):
