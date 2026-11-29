@@ -1170,7 +1170,13 @@ class AcquisitionRunner:
 
         missing_raw = getattr(raw, "missing", ()) or ()
         missing = tuple(
-            value if isinstance(value, str) else getattr(value, "key", str(value))
+            value
+            if isinstance(value, str)
+            else (
+                getattr(value, "key", None)
+                or getattr(value, "occurrence_key", None)
+                or str(value)
+            )
             for value in missing_raw
         )
         failed_raw = getattr(raw, "failed", ()) or ()

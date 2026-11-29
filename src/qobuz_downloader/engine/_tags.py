@@ -9,15 +9,26 @@ from qobuz_downloader.engine._source import ByteSource
 log = logging.getLogger(__name__)
 
 
-def apply(path: Path, track: Track, cover_url: str | None, source: ByteSource) -> None:
+def apply(
+    path: Path,
+    track: Track,
+    cover_url: str | None,
+    source: ByteSource,
+    *,
+    audio_format: str | None = None,
+) -> None:
     """Write tags and the embedded front cover into a FLAC or MP3 file.
 
     Idempotent: tags are overwritten and stale pictures are cleared first, so
     retagging an already-tagged file never duplicates cover art.
+
+    ``audio_format`` lets the importer tag a ``.part`` file (whose suffix is
+    not ``.flac``/``.mp3``) before it is atomically renamed into place.
     """
-    if path.suffix == ".flac":
+    suffix = (audio_format or path.suffix).lower()
+    if suffix in (".flac", "flac"):
         _apply_flac(path, track, cover_url, source)
-    elif path.suffix == ".mp3":
+    elif suffix in (".mp3", "mp3"):
         _apply_mp3(path, track, cover_url, source)
 
 
@@ -26,10 +37,15 @@ def _apply_flac(path, track, cover_url, source) -> None:
     audio["title"] = track.title
     audio["artist"] = track.artist
     audio["album"] = track.album or ""
+    audio["albumartist"] = track.album_artist or track.artist
     if track.track_number is not None:
         audio["tracknumber"] = str(track.track_number)
     if track.track_total is not None:
         audio["tracktotal"] = str(track.track_total)
+    if track.disc_number is not None:
+        audio["discnumber"] = str(track.disc_number)
+    if track.year is not None:
+        audio["date"] = str(track.year)
     audio.clear_pictures()
     if cover_url:
         try:
@@ -40,12 +56,29 @@ def _apply_flac(path, track, cover_url, source) -> None:
 
 
 def _apply_mp3(path, track, cover_url, source) -> None:
-    from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, TRCK
+    from mutagen.id3 import (
+        APIC,
+        ID3,
+        ID3NoHeaderError,
+        TALB,
+        TDRC,
+        TIT2,
+        TPE1,
+        TPE2,
+        TPOS,
+        TRCK,
+    )
 
-    audio = ID3(str(path))
+    try:
+        audio = ID3(str(path))
+    except ID3NoHeaderError:
+        # A raw MPEG stream (or a mislabeled file) has no ID3 header yet;
+        # saving a new ID3 block prepends one without touching the audio.
+        audio = ID3()
     audio.setall("TIT2", [TIT2(text=track.title)])
     audio.setall("TPE1", [TPE1(text=track.artist)])
     audio.setall("TALB", [TALB(text=track.album or "")])
+    audio.setall("TPE2", [TPE2(text=track.album_artist or track.artist)])
     if track.track_number is not None:
         total = (
             f"{track.track_number}/{track.track_total}"
@@ -53,6 +86,10 @@ def _apply_mp3(path, track, cover_url, source) -> None:
             else str(track.track_number)
         )
         audio.setall("TRCK", [TRCK(text=total)])
+    if track.disc_number is not None:
+        audio.setall("TPOS", [TPOS(text=str(track.disc_number))])
+    if track.year is not None:
+        audio.setall("TDRC", [TDRC(text=str(track.year))])
     if cover_url:
         try:
             data = _cover_bytes(cover_url, source)
