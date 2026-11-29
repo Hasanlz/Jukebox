@@ -1,6 +1,6 @@
 # 07 — Torznab indexer client (Prowlarr / Jackett)
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/10
 Type: task
 Blocked by: 01
@@ -49,20 +49,20 @@ categories, health attributes and download links without bespoke site parsers.
 
 ## Acceptance criteria
 
-- [ ] A Prowlarr per-indexer URL and a Jackett all-indexers URL both return
+- [x] A Prowlarr per-indexer URL and a Jackett all-indexers URL both return
       canonical releases through the same client.
-- [ ] A search sends `t=search`, the query, the configured categories,
+- [x] A search sends `t=search`, the query, the configured categories,
       `extended=1`, and the limit.
-- [ ] `seeders`, `size`, `info_hash`, `magnet`, and `torrent_url` are populated
+- [x] `seeders`, `size`, `info_hash`, `magnet`, and `torrent_url` are populated
       or `None` according to the XML, never guessed.
-- [ ] Duplicate info hashes collapse to one release, preferring magnet and
+- [x] Duplicate info hashes collapse to one release, preferring magnet and
       higher seeders.
-- [ ] 429/5xx are retried a bounded number of times; 401/403 stops immediately
+- [x] 429/5xx are retried a bounded number of times; 401/403 stops immediately
       with a key-check message.
-- [ ] The API key never appears in logs, exceptions, or the queue.
-- [ ] Category filtering excludes non-music results even when a tracker ignores
+- [x] The API key never appears in logs, exceptions, or the queue.
+- [x] Category filtering excludes non-music results even when a tracker ignores
       `cat`.
-- [ ] Offline tests exercise both XML dialects and the error paths.
+- [x] Offline tests exercise both XML dialects and the error paths.
 
 ## Notes
 
