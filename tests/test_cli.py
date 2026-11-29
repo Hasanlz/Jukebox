@@ -801,6 +801,106 @@ def test_normal_run_downloads_imports_and_removes_the_torrent(
     assert set(rows.values()) == {"complete"}
 
 
+def test_single_track_satisfied_by_an_album_pack_reports_the_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    configure_env(monkeypatch)
+    indexer = FakeIndexer(
+        [release("Artist - Album (2020) [FLAC 16/44.1] 12 tracks")]
+    )
+    wire(
+        monkeypatch,
+        platform=spotify_track_platform(),
+        indexer=indexer,
+        client=FakeClient(),
+        importer=FakeImporter(),
+    )
+
+    code = cli.main(
+        [
+            SPOTIFY_TRACK,
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(tmp_path / "q.sqlite3"),
+            "--quality",
+            "cd",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert (
+        "done: Artist - Single (16/44.1, from FakeIndexer,"
+        " album pack for a single track)"
+    ) in captured.out
+
+
+def test_single_track_release_is_not_reported_as_an_album_pack(
+    tmp_path, monkeypatch, capsys
+):
+    configure_env(monkeypatch)
+    indexer = FakeIndexer(
+        [release("Artist - Single (2020) [FLAC 16/44.1] 1 track")]
+    )
+    wire(
+        monkeypatch,
+        platform=spotify_track_platform(),
+        indexer=indexer,
+        client=FakeClient(),
+        importer=FakeImporter(),
+    )
+
+    code = cli.main(
+        [
+            SPOTIFY_TRACK,
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(tmp_path / "q.sqlite3"),
+            "--quality",
+            "cd",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "done: Artist - Single (16/44.1, from FakeIndexer)" in captured.out
+    assert "album pack for a single track" not in captured.out
+
+
+def test_album_acquisition_is_not_reported_as_a_single_track_fallback(
+    tmp_path, monkeypatch, capsys
+):
+    configure_env(monkeypatch)
+    indexer = FakeIndexer(
+        [release("Artist - Album (2020) [FLAC 16/44.1] 12 tracks")]
+    )
+    wire(
+        monkeypatch,
+        platform=spotify_album_platform(2),
+        indexer=indexer,
+        client=FakeClient(),
+        importer=FakeImporter(),
+    )
+
+    code = cli.main(
+        [
+            SPOTIFY_ALBUM,
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(tmp_path / "q.sqlite3"),
+            "--quality",
+            "cd",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "album pack for a single track" not in captured.out
+
+
 def test_keep_torrents_leaves_the_torrent_seeding(
     tmp_path, monkeypatch, capsys
 ):

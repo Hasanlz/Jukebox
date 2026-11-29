@@ -63,7 +63,11 @@ from qobuz_downloader.torrent import (
     redact,
     search_queries,
 )
-from qobuz_downloader.torrent._match import CandidateCache, Selection
+from qobuz_downloader.torrent._match import (
+    CandidateCache,
+    Selection,
+    _looks_like_pack,
+)
 
 log = logging.getLogger("qobuz_downloader")
 
@@ -390,6 +394,31 @@ def _acquisition_label(event: ProgressEvent) -> str:
     return f"{artist} - {acquisition.title}"
 
 
+def _uses_album_pack_for_one_track(
+    acquisition: Acquisition | None,
+    occurrence: WantedOccurrence | None,
+    release: Release | None,
+) -> bool:
+    """True when a lone track or playlist entry was satisfied by an album pack.
+
+    ``acquisition.kind`` cannot answer this.  A lone direct track or playlist
+    entry is planned as a "track" acquisition even when the matcher then picks
+    an album pack for it, so the selected release is the only evidence that a
+    pack was used.  A real album acquisition is never a fallback.
+    """
+
+    if acquisition is None or acquisition.kind == "album":
+        return False
+    if occurrence is None or occurrence.kind not in (
+        OccurrenceKind.TRACK,
+        OccurrenceKind.PLAYLIST_ENTRY,
+    ):
+        return False
+    if release is None or not release.parsed:
+        return False
+    return _looks_like_pack(release.parsed)
+
+
 # ---------------------------------------------------------------------------
 # Progress reporter
 # ---------------------------------------------------------------------------
@@ -477,12 +506,7 @@ class Reporter:
         release = event.release
         acquisition = event.acquisition
         occurrence = event.occurrence
-        if (
-            acquisition is not None
-            and acquisition.kind == "album"
-            and occurrence is not None
-            and occurrence.kind is OccurrenceKind.TRACK
-        ):
+        if _uses_album_pack_for_one_track(acquisition, occurrence, release):
             notes.append("album pack for a single track")
         if (
             release is not None
