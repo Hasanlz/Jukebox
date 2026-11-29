@@ -216,16 +216,15 @@ _BARE_NUMBER_RE = re.compile(
 # also a legitimate music medium.  Resolution, video codecs, rips and TV
 # numbering are unambiguous.
 _VIDEO_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|4k|uhd|x264|x265|h\.?264|"
+    r"(?<![A-Za-z0-9])(?:2160p|1080p|720p|480p|uhd|x264|x265|h\.?264|"
     r"h\.?265|hevc|avc|xvid|divx|bdrip|brrip|dvdrip|hdrip|webrip|camrip|"
-    r"telesync|remux|mkv|mp4|avi)(?![A-Za-z0-9])",
+    r"telesync|remux|mkv|mp4)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _TV_RE = re.compile(r"(?<![A-Za-z0-9])s\d{1,2}e\d{1,2}(?![A-Za-z0-9])", re.IGNORECASE)
 _GAME_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:codex|plaza|skidrow|empress|fitgirl|reloaded|"
-    r"razor1911|hoodlum|elamigos|gog|repack|ps4|ps5|xbox|nintendo|switch)"
-    r"(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])(?:skidrow|fitgirl|razor1911|hoodlum|elamigos|repack|"
+    r"ps4|ps5|xbox|nintendo)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _VIDEO_SCENE_RE = re.compile(
@@ -235,10 +234,21 @@ _VIDEO_SCENE_RE = re.compile(
 )
 _SOFTWARE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:adobe|photoshop|illustrator|indesign|microsoft|"
-    r"office|windows|matlab|autocad|coreldraw|sketchup|keygen|crack|serial|"
-    r"license|x64|x86|installer)(?![A-Za-z0-9])",
+    r"matlab|autocad|coreldraw|sketchup|keygen|x64|x86)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
+# Words that are also ordinary music vocabulary ("Crack the Skye", "Switch",
+# "Windows", "Empress").  On their own they must not override a release that
+# is shaped and tagged like music; they only flag a title when nothing else
+# identifies it as an audio release.
+_AMBIGUOUS_TITLE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:4k|avi|codex|plaza|empress|reloaded|gog|switch|"
+    r"office|windows|serial|crack|license|installer)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+# The spaced separator is what makes "Artist - Album" a release shape; dotted
+# scene names ("Movie.Name.2019") intentionally do not match.
+_MUSIC_SEPARATOR_RE = re.compile(r"\s+-\s+|\s*[–—]\s*")
 _CATEGORY_NON_MUSIC_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:movie|movies|film|video|tv|television|game|games|"
     r"console|software|application|applications|book|books|ebook|ebooks|xxx|"
@@ -678,6 +688,12 @@ def _is_not_music(raw: str, categories: tuple[str, ...]) -> bool:
         or _SOFTWARE_RE.search(raw)
     ):
         return True
+    # A single ambiguous title word is not proof: "Mastodon - Crack the Skye"
+    # and "INXS - Switch" are music.  Only let those words decide when the
+    # title has neither a music-release shape nor an audio signal to defend
+    # itself with.
+    if _AMBIGUOUS_TITLE_RE.search(raw) and not _looks_like_music_release(raw):
+        return True
     # A dotted scene name that names a video rip but no audio codec is a
     # video release.  Keeping the check conditional is what protects a music
     # release such as "Artist - Album (2019) [Blu-ray]".
@@ -689,6 +705,19 @@ def _is_not_music(raw: str, categories: tuple[str, ...]) -> bool:
     if _CATEGORY_NON_MUSIC_RE.search(joined) and not _has_audio_signal(raw):
         return True
     return False
+
+
+def _looks_like_music_release(raw: str) -> bool:
+    """Whether ``raw`` is shaped like an audio release, not a scene rip.
+
+    Ambiguous keywords are only decisive when this is false.  A spaced
+    ``Artist - Album`` separator plus either an audio format/spec token or a
+    bracketed year is the shape the parser's own documentation promises.
+    """
+    if _MUSIC_SEPARATOR_RE.search(raw) is None:
+        return False
+    return _has_audio_signal(raw) or _extract_year(raw) is not None
+
 
 
 def _has_audio_signal(raw: str) -> bool:
