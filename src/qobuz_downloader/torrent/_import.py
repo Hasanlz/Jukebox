@@ -226,10 +226,15 @@ class Importer(Protocol):
 
 
 def classify_flac(bit_depth: int | None, sample_rate: int | None) -> Quality | None:
-    """Classify FLAC bytes, never guessing when streaminfo is unknown."""
+    """Classify FLAC bytes, never guessing when streaminfo is unknown.
+
+    Both dimensions matter: CD is 16-bit at 48 kHz or less.  Either a deeper
+    stream or a higher sample rate is Hi-Res, split at the 96 kHz boundary,
+    so a 16-bit 192 kHz file is above a CD ceiling like a 24-bit one is.
+    """
     if not bit_depth or not sample_rate:
         return None
-    if bit_depth <= 16:
+    if bit_depth <= 16 and sample_rate <= 48_000:
         return Quality.CD
     if sample_rate <= 96_000:
         return Quality.HIRES_96

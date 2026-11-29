@@ -131,7 +131,10 @@ def make_importer(tmp_path: Path, lyrics=None, **options) -> LibraryImporter:
     [
         (16, 44_100, Quality.CD),
         (16, 48_000, Quality.CD),
+        (16, 96_000, Quality.HIRES_96),
+        (16, 192_000, Quality.HIRES_192),
         (24, 44_100, Quality.HIRES_96),
+        (24, 48_000, Quality.HIRES_96),
         (24, 96_000, Quality.HIRES_96),
         (24, 192_000, Quality.HIRES_192),
         (None, 44_100, None),
@@ -140,6 +143,24 @@ def make_importer(tmp_path: Path, lyrics=None, **options) -> LibraryImporter:
 )
 def test_flac_quality_ladder(bit_depth, sample_rate, expected):
     assert classify_flac(bit_depth, sample_rate) is expected
+
+
+@pytest.mark.parametrize(
+    ("sample_rate", "expected"),
+    [(96_000, Quality.HIRES_96), (192_000, Quality.HIRES_192)],
+)
+def test_probe_does_not_classify_16_bit_high_sample_rate_as_cd(
+    tmp_path, sample_rate, expected
+):
+    path = write_flac(
+        tmp_path / "high.flac", sample_rate=sample_rate, bit_depth=16
+    )
+
+    info = importer_module._probe(path)
+
+    assert info.bits_per_sample == 16
+    assert info.sample_rate == sample_rate
+    assert info.quality is expected
 
 
 def test_mp3_is_always_lossy():
@@ -640,6 +661,37 @@ def test_actual_quality_above_ceiling_is_rejected_unless_allowed(tmp_path):
     )
     assert allowed.tracks[0].status is ImportStatus.IMPORTED
     assert allowed.tracks[0].quality is Quality.HIRES_96
+    assert allowed.tracks[0].fell_back is False
+
+
+@pytest.mark.parametrize(
+    ("sample_rate", "expected"),
+    [(96_000, Quality.HIRES_96), (192_000, Quality.HIRES_192)],
+)
+def test_16_bit_high_sample_rate_flac_cannot_bypass_cd_ceiling(
+    tmp_path, sample_rate, expected
+):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="High")
+    write_flac(source / "01 - High.flac", sample_rate=sample_rate, bit_depth=16)
+    importer = make_importer(tmp_path)
+
+    rejected = importer.import_completed(
+        source, occurrences=wanted(track), ceiling=Quality.CD
+    )
+    assert rejected.tracks[0].status is ImportStatus.FAILED
+    assert "above quality ceiling" in rejected.tracks[0].reason
+    assert rejected.tracks[0].quality is expected
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+    allowed = importer.import_completed(
+        source,
+        occurrences=wanted(track),
+        ceiling=Quality.CD,
+        allow_better=True,
+    )
+    assert allowed.tracks[0].status is ImportStatus.IMPORTED
+    assert allowed.tracks[0].quality is expected
     assert allowed.tracks[0].fell_back is False
 
 
