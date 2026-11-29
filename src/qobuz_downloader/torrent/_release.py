@@ -88,8 +88,11 @@ _MEDIA: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 # 16/44.1, 16-44, 24/96, 24-96, 24bit-192kHz, [24/44], 24 bit / 96 kHz.
+# The optional unit is part of the pair: without it the depth/rate pass eats
+# "24bit-192" and strands "kHz" in the album title.
 _DEPTH_RATE_RE = re.compile(
-    r"(?<!\d)(16|24|32)\s*(?:bit|bits)?\s*[/\-x×]\s*(\d{2,3}(?:\.\d+)?)(?!\d)",
+    r"(?<!\d)(16|24|32)\s*(?:bit|bits)?\s*[/\-x×]\s*"
+    r"(\d{2,3}(?:\.\d+)?)\s*(?:k?hz)?(?!\d)",
     re.IGNORECASE,
 )
 # 24bit, 24 bits

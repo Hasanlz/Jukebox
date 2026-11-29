@@ -1032,3 +1032,24 @@ def test_year_metadata_is_still_extracted_next_to_a_year_like_album():
     assert parsed.year == 1989
 
 
+# ---------------------------------------------------------------------------
+# Issue #25: a bare kHz must not survive an unbracketed depth/rate spec
+# ---------------------------------------------------------------------------
+
+_UNBRACKETED_SPEC_TITLES = [
+    ("Artist - Album (2020) FLAC 24bit-192kHz (WEB)", 24, 192.0),
+    ("Artist - Album (2020) FLAC 24bit/192kHz", 24, 192.0),
+    ("Artist - Album (2020) FLAC 24bit-192 kHz", 24, 192.0),
+    ("Artist - Album (2020) FLAC 16bit-44.1kHz", 16, 44.1),
+]
+
+
+@pytest.mark.parametrize("title, depth, rate", _UNBRACKETED_SPEC_TITLES)
+def test_unbracketed_depth_rate_does_not_leave_khz_in_album(title, depth, rate):
+    parsed = parse(title)
+    assert parsed.album == "Album", title
+    assert parsed.bit_depth == depth, title
+    assert parsed.sample_rate == rate, title
+
+
+
