@@ -13,6 +13,16 @@ from qobuz_downloader.torrent._indexer import (
     parse_torznab,
     redact,
 )
+from qobuz_downloader.torrent._import import (
+    ImportOptions,
+    ImportReport,
+    ImportStatus,
+    Importer,
+    LibraryImporter,
+    TrackImport,
+    classify_flac,
+    classify_mp3,
+)
 from qobuz_downloader.torrent._qbittorrent import (
     AuthenticationError,
     QBittorrentClient,
@@ -38,7 +48,12 @@ from qobuz_downloader.torrent._qbittorrent import (
 __all__ = [
     "AuthenticationError",
     "DEFAULT_CATEGORIES",
+    "ImportOptions",
+    "ImportReport",
+    "ImportStatus",
+    "Importer",
     "IndexerError",
+    "LibraryImporter",
     "LiveTorznab",
     "QBittorrentClient",
     "QBittorrentConfig",
@@ -55,6 +70,9 @@ __all__ = [
     "TorrentState",
     "TorrentStatus",
     "TorznabIndexer",
+    "TrackImport",
+    "classify_flac",
+    "classify_mp3",
     "info_hash_from_magnet",
     "info_hash_from_torrent",
     "map_torrent_state",

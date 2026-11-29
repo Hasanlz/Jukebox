@@ -11,6 +11,9 @@ dependencies = ["httpx>=0.27", "mutagen>=1.47", "pycryptodome>=3.20"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Importer archive support is optional: the stdlib handles .zip, while these
+# enable .rar/.7z (or a system unrar/7z/bsdtar/unar fallback is used).
+archives = ["rarfile>=4.0", "py7zr>=0.21"]
 big-playlists = ["spotapi>=0.3", "redis>=5", "pymongo>=4", "websockets>=13"]
 
 [project.scripts]

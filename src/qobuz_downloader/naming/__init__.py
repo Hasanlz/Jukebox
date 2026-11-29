@@ -19,6 +19,14 @@ def _tracknumber(track: Track) -> str:
     return f"{track.track_number:0{max(digits, 2)}d}"
 
 
+def _discnumber(track: Track) -> str:
+    return "" if track.disc_number is None else str(track.disc_number)
+
+
+def _year(track: Track) -> str:
+    return "" if track.year is None else str(track.year)
+
+
 @dataclass(frozen=True, slots=True)
 class Naming:
     directory_template: str
@@ -32,6 +40,8 @@ class Naming:
             "collection": _clean(track.collection or ""),
             "title": _clean(track.title),
             "tracknumber": _tracknumber(track),
+            "disc": _discnumber(track),
+            "year": _year(track),
         }
         template = self.directory_template.strip()
         if template:

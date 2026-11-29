@@ -1,0 +1,789 @@
+"""Offline tests for the torrent importer.
+
+Every audio file is a generated minimal FLAC/MP3 stream; archives are built
+with the standard library.  Nothing here reaches the network or a real
+extractor backend.
+"""
+
+from __future__ import annotations
+
+import stat
+import struct
+import types
+import zipfile
+from pathlib import Path
+
+import pytest
+from mutagen.flac import FLAC
+from mutagen.mp3 import MP3
+
+import qobuz_downloader.torrent._import as importer_module
+from qobuz_downloader.domain import Quality, Track
+from qobuz_downloader.engine import _tags
+from qobuz_downloader.engine._source import ByteResponse, ByteSource
+from qobuz_downloader.lyrics import LyricsSource
+from qobuz_downloader.naming import Naming
+from qobuz_downloader.queue._model import WantedOccurrence
+from qobuz_downloader.torrent._import import (
+    ImportOptions,
+    ImportStatus,
+    LibraryImporter,
+    classify_flac,
+    classify_mp3,
+)
+
+
+# ---------------------------------------------------------------------------
+# Generated audio fixtures
+# ---------------------------------------------------------------------------
+
+
+def flac_bytes(
+    *, size: int = 4096, sample_rate: int = 44_100, bit_depth: int = 16
+) -> bytes:
+    header = b"fLaC" + bytes([0x80, 0x00, 0x00, 0x22])
+    streaminfo = struct.pack(">HH", 4096, 4096) + b"\x00" * 6
+    packed = (
+        (sample_rate << 44)
+        | (1 << 41)
+        | ((bit_depth - 1) << 36)
+        | sample_rate
+    )
+    data = header + streaminfo + packed.to_bytes(8, "big") + b"\x00" * 16
+    return data + b"\x00" * max(0, size - len(data))
+
+
+def mp3_bytes(*, frames: int = 200) -> bytes:
+    # MPEG-1 Layer III, 128 kbps, 44.1 kHz; one frame is 417 bytes.
+    frame = bytes([0xFF, 0xFB, 0x90, 0x64]) + b"\x00" * 413
+    return frame * frames
+
+
+class NullSource(ByteSource):
+    def stream(self, url: str, start: int) -> ByteResponse:
+        return ByteResponse(status=200, length=0, chunks=iter(()))
+
+
+class FakeLyrics(LyricsSource):
+    def __init__(self, text: str | None) -> None:
+        self.text = text
+        self.asked: list[str] = []
+
+    def lrc(self, track: Track) -> str | None:
+        self.asked.append(track.id)
+        return self.text
+
+
+def write_flac(path: Path, track: Track | None = None, **kwargs) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(flac_bytes(**kwargs))
+    if track is not None:
+        _tags.apply(path, track, None, NullSource(), audio_format=".flac")
+    return path
+
+
+def write_mp3(path: Path, track: Track | None = None, **kwargs) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(mp3_bytes(**kwargs))
+    if track is not None:
+        _tags.apply(path, track, None, NullSource(), audio_format=".mp3")
+    return path
+
+
+def make_track(number: int = 1, **overrides) -> Track:
+    defaults = {
+        "id": f"t{number}",
+        "title": f"Track {number:02d}",
+        "artist": "Artist",
+        "album": "Album",
+        "track_number": number,
+        "track_total": 14,
+    }
+    return Track(**{**defaults, **overrides})
+
+
+def wanted(*tracks: Track) -> list[WantedOccurrence]:
+    return [WantedOccurrence.direct(track) for track in tracks]
+
+
+def make_importer(tmp_path: Path, lyrics=None, **options) -> LibraryImporter:
+    naming = Naming(
+        "{artist}/{album}",
+        "{tracknumber} - {title}",
+        root=tmp_path / "library",
+    )
+    return LibraryImporter(
+        naming,
+        lyrics=lyrics,
+        source=NullSource(),
+        options=ImportOptions(**options) if options else None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Quality ladder
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("bit_depth", "sample_rate", "expected"),
+    [
+        (16, 44_100, Quality.CD),
+        (16, 48_000, Quality.CD),
+        (24, 44_100, Quality.HIRES_96),
+        (24, 96_000, Quality.HIRES_96),
+        (24, 192_000, Quality.HIRES_192),
+        (None, 44_100, None),
+        (24, 0, None),
+    ],
+)
+def test_flac_quality_ladder(bit_depth, sample_rate, expected):
+    assert classify_flac(bit_depth, sample_rate) is expected
+
+
+def test_mp3_is_always_lossy():
+    assert classify_mp3(320_000) is Quality.LOSSY
+    assert classify_mp3(128_000) is Quality.LOSSY
+
+
+# ---------------------------------------------------------------------------
+# Single track, tags and lyrics
+# ---------------------------------------------------------------------------
+
+
+def test_single_track_imports_tags_names_and_lyrics(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song", duration_seconds=180)
+    write_flac(source / "01 - Song.flac", track)
+    lyrics = FakeLyrics("[00:01.00] hello")
+    importer = make_importer(tmp_path, lyrics=lyrics)
+
+    report = importer.import_completed(source, occurrences=wanted(track))
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path == tmp_path / "library/Artist/Album/01 - Song.flac"
+    assert item.quality is Quality.CD
+    assert item.fell_back is False
+    assert item.reason is None
+    assert not item.path.with_name(item.path.name + ".part").exists()
+    assert lyrics.asked == ["t1"]
+
+    audio = FLAC(str(item.path))
+    assert audio["title"] == ["Song"]
+    assert audio["artist"] == ["Artist"]
+    assert audio["album"] == ["Album"]
+    assert audio["tracknumber"] == ["1"]
+    assert audio["albumartist"] == ["Artist"]
+    sidecar = item.path.with_suffix(".lrc")
+    assert sidecar.read_text(encoding="utf-8") == "[00:01.00] hello"
+
+    assert source / "01 - Song.flac" in report.used_files
+    assert report.ok
+
+
+# ---------------------------------------------------------------------------
+# Album packs, extras and scene junk
+# ---------------------------------------------------------------------------
+
+
+def test_album_pack_imports_wanted_subset_and_ignores_junk(tmp_path):
+    source = tmp_path / "torrent"
+    tracks = [make_track(number) for number in range(1, 15)]
+    for track in tracks:
+        write_flac(source / f"{track.track_number:02d} - {track.title}.flac", track)
+    for name in ("release.nfo", "release.log", "release.sfv", "playlist.m3u"):
+        (source / name).write_text("ignore me", encoding="utf-8")
+    (source / "cover.jpg").write_bytes(b"\xff\xd8\xff\xe0not really")
+    (source / "album.cue").write_text("FILE image.flac WAVE", encoding="utf-8")
+
+    importer = make_importer(tmp_path)
+    report = importer.import_completed(source, occurrences=wanted(*tracks[:5]))
+
+    assert len(report.imported) == 5
+    assert report.ok
+    imported = {item.path.name for item in report.imported}
+    assert imported == {
+        f"{track.track_number:02d} - {track.title}.flac" for track in tracks[:5]
+    }
+    # Extra tracks are left untouched and no junk leaks into the library.
+    assert not list((tmp_path / "library").rglob("*Track 06*"))
+    assert not list((tmp_path / "library").rglob("*.nfo"))
+    assert not list((tmp_path / "library").rglob("*.jpg"))
+    assert not list((tmp_path / "library").rglob("*.cue"))
+
+
+# ---------------------------------------------------------------------------
+# Mapping: tags first, filename fallback, multi-disc, VA, ambiguity
+# ---------------------------------------------------------------------------
+
+
+def test_tags_win_over_misleading_filename(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(3, title="Real Title")
+    write_flac(source / "mystery.flac", track)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[0].path.name.endswith("03 - Real Title.flac")
+
+
+@pytest.mark.parametrize(
+    ("name", "disc"),
+    [
+        ("Artist - Album - 02 - Second.flac", None),
+        ("2-02 Second.flac", 2),
+        ("CD2/02 Second.flac", 2),
+    ],
+)
+def test_filename_fallback_patterns(tmp_path, name, disc):
+    source = tmp_path / "torrent"
+    write_flac(source / name)
+    track = make_track(2, title="Second", disc_number=disc)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[0].path.name.endswith("02 - Second.flac")
+
+
+def test_multidisc_same_titles_get_distinct_paths_and_tags(tmp_path):
+    source = tmp_path / "torrent"
+    first = make_track(1, title="Theme", disc_number=1)
+    second = make_track(1, id="t2", title="Theme", disc_number=2)
+    write_flac(source / "CD1" / "01 - Theme.flac", first)
+    write_flac(source / "CD2" / "01 - Theme.flac", second)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(first, second)
+    )
+
+    paths = [item.path for item in report.tracks]
+    assert all(item.status is ImportStatus.IMPORTED for item in report.tracks)
+    assert len(set(paths)) == 2
+    assert paths[0].name.startswith("1-01")
+    assert paths[1].name.startswith("2-01")
+    assert FLAC(str(paths[0]))["discnumber"] == ["1"]
+    assert FLAC(str(paths[1]))["discnumber"] == ["2"]
+
+
+def test_various_artists_tags_map_by_album_artist(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(
+        4,
+        title="Compilation Song",
+        artist="Alice",
+        album="Compilation",
+        album_artist="Various Artists",
+    )
+    write_flac(source / "04 - Compilation Song.flac", track)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert FLAC(str(item.path))["albumartist"] == ["Various Artists"]
+    assert FLAC(str(item.path))["artist"] == ["Alice"]
+
+
+def test_ambiguous_files_are_reported_not_imported(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Same")
+    # Both files claim the same track; neither can be chosen confidently.
+    write_flac(source / "one.flac", track)
+    write_flac(source / "two.flac", track)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "ambiguous" in item.reason
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+def test_duration_breaks_a_near_tie(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Same", duration_seconds=5)
+    # Same tags, different lengths: the longer file matches the wanted 5s.
+    write_mp3(source / "short.mp3", track, frames=80)
+    write_mp3(source / "long.mp3", track, frames=200)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.source == source / "long.mp3"
+
+
+# ---------------------------------------------------------------------------
+# Archives
+# ---------------------------------------------------------------------------
+
+
+def _write_zip(path: Path, entries: dict[str, bytes], **kwargs) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in entries.items():
+            archive.writestr(name, content)
+    return path
+
+
+def test_zip_release_extracts_and_imports(tmp_path):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "release.zip", {"01 - Song.flac": flac_bytes()}
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path == tmp_path / "library/Artist/Album/01 - Song.flac"
+    assert archive in report.used_files
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("../evil.flac", "escapes"),
+        ("/tmp/evil.flac", "absolute"),
+        ("C:/evil.flac", "absolute"),
+    ],
+)
+def test_zip_path_traversal_is_rejected(tmp_path, name, message):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "release.zip",
+        {name: flac_bytes(), "01 - Song.flac": flac_bytes()},
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert message in report.tracks[0].reason
+    assert not (tmp_path / "evil.flac").exists()
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+def test_zip_symlink_member_is_rejected(tmp_path):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "release.zip"
+    info = zipfile.ZipInfo("01 - Song.flac")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(info, "/etc/passwd")
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "symlink" in report.tracks[0].reason
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+def test_zip_device_member_is_rejected(tmp_path):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "release.zip"
+    info = zipfile.ZipInfo("01 - Song.flac")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFCHR | 0o666) << 16
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(info, flac_bytes())
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "device" in report.tracks[0].reason
+
+
+def test_zip_bomb_ratio_is_rejected(tmp_path):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "bomb.zip", {"01 - Song.flac": b"\x00" * (1024 * 1024)}
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "compression-ratio" in report.tracks[0].reason
+
+
+def test_zip_size_cap_is_rejected(tmp_path):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "release.zip", {"01 - Song.flac": flac_bytes(size=4096)}
+    )
+    importer = make_importer(tmp_path, max_extracted_bytes=100)
+
+    report = importer.import_completed(archive, occurrences=wanted(track))
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "size cap" in report.tracks[0].reason
+
+
+def test_missing_rar_tool_is_unsupported_archive(tmp_path, monkeypatch):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "release.rar"
+    archive.write_bytes(b"Rar!\x1a\x07\x00fake")
+    monkeypatch.setattr(importer_module, "_optional_module", lambda name: None)
+    monkeypatch.setattr(importer_module, "_which", lambda name: None)
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "unsupported archive" in item.reason
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+class _FakeRarInfo:
+    def __init__(self, info: zipfile.ZipInfo) -> None:
+        self._info = info
+        self.filename = info.filename
+        self.file_size = info.file_size
+        self.compress_size = info.compress_size
+        mode = (info.external_attr >> 16) if info.external_attr else 0
+        self.mode = mode or None
+
+    def is_dir(self) -> bool:
+        return self._info.is_dir()
+
+
+class _FakeRarFile:
+    """A minimal rarfile.RarFile stand-in backed by a zip file for tests."""
+
+    def __init__(self, name: str) -> None:
+        self._zip = zipfile.ZipFile(name)
+        self._infos = [_FakeRarInfo(info) for info in self._zip.infolist()]
+
+    def infolist(self) -> list[_FakeRarInfo]:
+        return self._infos
+
+    def open(self, info: _FakeRarInfo):
+        return self._zip.open(info._info)
+
+    def close(self) -> None:
+        self._zip.close()
+
+
+def test_rar_extracts_through_rarfile(tmp_path, monkeypatch):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "release.rar", {"01 - Song.flac": flac_bytes()}
+    )
+    fake_rarfile = types.SimpleNamespace(RarFile=_FakeRarFile)
+    monkeypatch.setattr(
+        importer_module,
+        "_optional_module",
+        lambda name: fake_rarfile if name == "rarfile" else None,
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[0].path.name.endswith("01 - Song.flac")
+
+
+def test_rar_traversal_is_rejected_even_through_rarfile(tmp_path, monkeypatch):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "release.rar",
+        {"../evil.flac": flac_bytes(), "01 - Song.flac": flac_bytes()},
+    )
+    fake_rarfile = types.SimpleNamespace(RarFile=_FakeRarFile)
+    monkeypatch.setattr(
+        importer_module,
+        "_optional_module",
+        lambda name: fake_rarfile if name == "rarfile" else None,
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "escapes" in report.tracks[0].reason
+    assert not (tmp_path / "evil.flac").exists()
+
+
+class _FakeSevenZipFile:
+    """A py7zr.SevenZipFile stand-in backed by a zip file for tests."""
+
+    def __init__(self, name: str, mode: str = "r") -> None:
+        self._zip = zipfile.ZipFile(name)
+
+    def __enter__(self) -> "_FakeSevenZipFile":
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self._zip.close()
+
+    def list(self):
+        return [
+            types.SimpleNamespace(
+                filename=info.filename,
+                is_directory=info.is_dir(),
+                is_symlink=False,
+                uncompressed=info.file_size,
+                compressed=info.compress_size,
+            )
+            for info in self._zip.infolist()
+        ]
+
+    def extract(self, path: str) -> None:
+        self._zip.extractall(path)
+
+
+def test_7z_extracts_through_py7zr(tmp_path, monkeypatch):
+    track = make_track(1, title="Song")
+    archive = _write_zip(
+        tmp_path / "release.7z", {"01 - Song.flac": flac_bytes()}
+    )
+    fake_py7zr = types.SimpleNamespace(SevenZipFile=_FakeSevenZipFile)
+    monkeypatch.setattr(
+        importer_module,
+        "_optional_module",
+        lambda name: fake_py7zr if name == "py7zr" else None,
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[0].path.name.endswith("01 - Song.flac")
+
+
+def test_missing_7z_tool_is_unsupported_archive(tmp_path, monkeypatch):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "release.7z"
+    archive.write_bytes(b"7z\xbc\xaf\x27\x1cfake")
+    monkeypatch.setattr(importer_module, "_optional_module", lambda name: None)
+    monkeypatch.setattr(importer_module, "_which", lambda name: None)
+
+    report = make_importer(tmp_path).import_completed(
+        archive, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "unsupported archive" in report.tracks[0].reason
+
+
+# ---------------------------------------------------------------------------
+# Quality verification
+# ---------------------------------------------------------------------------
+
+
+def test_mislabeled_flac_is_classified_by_actual_bytes(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song")
+    (source / "01 - Song.flac").parent.mkdir(parents=True)
+    (source / "01 - Song.flac").write_bytes(mp3_bytes())
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.quality is Quality.LOSSY
+    assert item.fell_back is True
+    assert item.path.suffix == ".mp3"
+    assert MP3(str(item.path)).tags.get("TIT2").text == ["Song"]
+
+
+def test_actual_quality_above_ceiling_is_rejected_unless_allowed(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="High")
+    write_flac(source / "01 - High.flac", sample_rate=96_000, bit_depth=24)
+    importer = make_importer(tmp_path)
+
+    rejected = importer.import_completed(
+        source, occurrences=wanted(track), ceiling=Quality.CD
+    )
+    assert rejected.tracks[0].status is ImportStatus.FAILED
+    assert "above quality ceiling" in rejected.tracks[0].reason
+    assert rejected.tracks[0].quality is Quality.HIRES_96
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+    allowed = importer.import_completed(
+        source,
+        occurrences=wanted(track),
+        ceiling=Quality.CD,
+        allow_better=True,
+    )
+    assert allowed.tracks[0].status is ImportStatus.IMPORTED
+    assert allowed.tracks[0].quality is Quality.HIRES_96
+    assert allowed.tracks[0].fell_back is False
+
+
+def test_lower_quality_is_marked_as_fallback(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song")
+    write_flac(source / "01 - Song.flac")
+    importer = make_importer(tmp_path)
+
+    report = importer.import_completed(
+        source, occurrences=wanted(track), ceiling=Quality.HIRES_192
+    )
+
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[0].quality is Quality.CD
+    assert report.tracks[0].fell_back is True
+
+
+def test_corrupt_file_fails_without_leaving_part(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song")
+    (source / "01 - Song.flac").parent.mkdir(parents=True)
+    (source / "01 - Song.flac").write_bytes(b"garbage" * 100)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "corrupt" in item.reason
+    assert not list((tmp_path / "library").rglob("*.part"))
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+# ---------------------------------------------------------------------------
+# Missing tracks and idempotency
+# ---------------------------------------------------------------------------
+
+
+def test_missing_tracks_are_reported(tmp_path):
+    source = tmp_path / "torrent"
+    first = make_track(1, title="First")
+    second = make_track(2, title="Second")
+    write_flac(source / "01 - First.flac")
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(first, second)
+    )
+
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[1].status is ImportStatus.MISSING
+    assert "missing" in report.tracks[1].reason
+    assert report.missing == (report.tracks[1],)
+
+
+def test_rerun_skips_identical_file_and_keeps_it_untouched(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song")
+    write_flac(source / "01 - Song.flac", track)
+    importer = make_importer(tmp_path)
+
+    first = importer.import_completed(source, occurrences=wanted(track))
+    path = first.tracks[0].path
+    before = path.read_bytes()
+
+    second = importer.import_completed(source, occurrences=wanted(track))
+
+    assert first.tracks[0].status is ImportStatus.IMPORTED
+    assert second.tracks[0].status is ImportStatus.SKIPPED
+    assert second.tracks[0].path == path
+    assert path.read_bytes() == before
+    assert len(list((tmp_path / "library").rglob("*.flac"))) == 1
+
+
+def test_rerun_never_overwrites_a_different_file(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song")
+    write_flac(source / "01 - Song.flac")
+    importer = make_importer(tmp_path)
+
+    first = importer.import_completed(source, occurrences=wanted(track))
+    path = first.tracks[0].path
+    replacement = flac_bytes(sample_rate=96_000, bit_depth=24)
+    path.write_bytes(replacement)
+
+    second = importer.import_completed(source, occurrences=wanted(track))
+
+    assert second.tracks[0].status is ImportStatus.FAILED
+    assert "refusing to overwrite" in second.tracks[0].reason
+    assert path.read_bytes() == replacement
+
+
+def test_partial_import_rerun_only_fills_the_missing_track(tmp_path):
+    source = tmp_path / "torrent"
+    first = make_track(1, title="First")
+    second = make_track(2, title="Second")
+    write_flac(source / "01 - First.flac")
+    importer = make_importer(tmp_path)
+
+    initial = importer.import_completed(source, occurrences=wanted(first, second))
+    assert initial.tracks[0].status is ImportStatus.IMPORTED
+    assert initial.tracks[1].status is ImportStatus.MISSING
+
+    write_flac(source / "02 - Second.flac")
+    resumed = importer.import_completed(source, occurrences=wanted(first, second))
+
+    assert resumed.tracks[0].status is ImportStatus.SKIPPED
+    assert resumed.tracks[1].status is ImportStatus.IMPORTED
+    assert len(list((tmp_path / "library").rglob("*.flac"))) == 2
+
+
+# ---------------------------------------------------------------------------
+# Discovery safety
+# ---------------------------------------------------------------------------
+
+
+def test_filesystem_symlink_is_not_followed(tmp_path):
+    source = tmp_path / "torrent"
+    source.mkdir()
+    outside = tmp_path / "outside.flac"
+    write_flac(outside)
+    (source / "01 - Song.flac").symlink_to(outside)
+    track = make_track(1, title="Song")
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    assert report.tracks[0].status is ImportStatus.FAILED
+    assert "symlink" in report.tracks[0].reason
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+def test_unsafe_torrent_file_list_entry_is_rejected(tmp_path):
+    source = tmp_path / "torrent"
+    write_flac(source / "01 - Song.flac")
+    track = make_track(1, title="Song")
+
+    report = make_importer(tmp_path).import_completed(
+        source,
+        files=["../outside.flac", "01 - Song.flac"],
+        occurrences=wanted(track),
+    )
+
+    assert any("unsafe torrent file" in error for error in report.errors)
+    assert report.tracks[0].status is ImportStatus.IMPORTED
+    assert report.tracks[0].path.name.endswith("01 - Song.flac")
