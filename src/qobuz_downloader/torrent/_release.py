@@ -207,7 +207,8 @@ _BARE_BITRATES = frozenset(
 # absent.  48/96/192 stay context-dependent.
 _UNAMBIGUOUS_BARE_BITRATES = _BARE_BITRATES - {48, 96, 192}
 _BARE_NUMBER_RE = re.compile(
-    r"(?<![\d.])(\d{2,3})(?![\d.])(?!\s*(?:bit|bits|khz|hz|kbps|kbit))",
+    r"(?<![A-Za-z0-9.])(\d{2,3})(?![\d.A-Za-z])"
+    r"(?!\s*(?:bit|bits|khz|hz|kbps|kbit))",
     re.IGNORECASE,
 )
 
@@ -547,14 +548,22 @@ def _extract_bitrate(raw: str, fmt: str | None) -> tuple[int | None, str | None]
     if vbr:
         return None, f"V{vbr.group(1)}"
 
-    # "MP3 320", "MP3 128", "MP3 192" without the kbps suffix, and the same
-    # unambiguous numbers in a title that names no codec at all.
-    if fmt in (None, "MP3"):
-        allowed = _BARE_BITRATES if fmt == "MP3" else _UNAMBIGUOUS_BARE_BITRATES
-        for candidate in _BARE_NUMBER_RE.finditer(raw):
-            value = int(candidate.group(1))
-            if value in allowed:
-                return value, None
+    # "MP3 320", "MP3 128", "MP3 192" without the kbps suffix.  Without a
+    # codec, only a bracketed unambiguous number is trusted: a bare number in
+    # a software version such as "x64" is not a bitrate.
+    if fmt == "MP3":
+        candidates = list(_BARE_NUMBER_RE.finditer(raw))
+    elif fmt is None:
+        candidates = []
+        for group in _BRACKET_RE.finditer(raw):
+            candidates.extend(_BARE_NUMBER_RE.finditer(group.group(1)))
+    else:
+        candidates = []
+    allowed = _BARE_BITRATES if fmt == "MP3" else _UNAMBIGUOUS_BARE_BITRATES
+    for candidate in candidates:
+        value = int(candidate.group(1))
+        if value in allowed:
+            return value, None
     return None, None
 
 
