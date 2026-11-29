@@ -1,6 +1,6 @@
 # 13 — CLI overhaul and configuration
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/16
 Type: task
 Blocked by: 03, 04, 05, 06, 07, 08, 09, 10, 11, 12
