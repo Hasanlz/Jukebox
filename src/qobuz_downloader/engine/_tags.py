@@ -25,7 +25,7 @@ def _apply_flac(path, track, cover_url, source) -> None:
     audio = FLAC(str(path))
     audio["title"] = track.title
     audio["artist"] = track.artist
-    audio["album"] = track.album
+    audio["album"] = track.album or ""
     if track.track_number is not None:
         audio["tracknumber"] = str(track.track_number)
     if track.track_total is not None:
@@ -45,7 +45,7 @@ def _apply_mp3(path, track, cover_url, source) -> None:
     audio = ID3(str(path))
     audio.setall("TIT2", [TIT2(text=track.title)])
     audio.setall("TPE1", [TPE1(text=track.artist)])
-    audio.setall("TALB", [TALB(text=track.album)])
+    audio.setall("TALB", [TALB(text=track.album or "")])
     if track.track_number is not None:
         total = (
             f"{track.track_number}/{track.track_total}"

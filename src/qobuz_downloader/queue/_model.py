@@ -74,10 +74,11 @@ def grouping_key(track: Track) -> str | None:
     and including it would split one album into two acquisitions. The year
     still travels on the acquisition as an attribute.
     """
-    if not track.album.strip():
+    album = (track.album or "").strip()
+    if not album:
         return None
     artist = track.album_artist or track.artist
-    return f"{normalize_text(artist)}|{normalize_text(track.album)}"
+    return f"{normalize_text(artist)}|{normalize_text(album)}"
 
 
 def acquisition_id(key: str) -> str:

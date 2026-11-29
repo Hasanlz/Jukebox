@@ -17,7 +17,10 @@ class Track:
     id: str
     title: str
     artist: str
-    album: str
+    # A playlist entry may have no album metadata at all; ``None`` is the
+    # missing value, never an empty string that would group with other
+    # album-less tracks.
+    album: str | None = None
     track_number: int | None = None
     duration_seconds: int | None = None
     collection: str | None = None
@@ -50,6 +53,10 @@ class Album:
     cover_url: str | None = None
     platform: str | None = None
     native_id: str | None = None
+    # An intake adapter may return the album's tracks on the album object
+    # instead of exposing a separate ``album_tracks`` call.  Streaming
+    # albums leave it empty.
+    tracks: tuple[Track, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

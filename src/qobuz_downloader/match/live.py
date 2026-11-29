@@ -1,7 +1,4 @@
-import difflib
 import logging
-import re
-import unicodedata
 from dataclasses import replace
 
 import httpx
@@ -18,12 +15,17 @@ from qobuz_downloader.match._interface import Matcher
 from qobuz_downloader.match._spotify import EmbedSpotify, SpotifyMetadata
 from qobuz_downloader.match._spotify_urls import parse_spotify
 from qobuz_downloader.qobuz import Qobuz
+from qobuz_downloader.text import (
+    clean_album as _clean_album,
+    clean_title as _clean_title,
+    duration_score as _duration_score,
+    normalize as _normalize,
+    similarity as _similarity,
+)
 
 log = logging.getLogger(__name__)
 
 _THRESHOLD = 0.6
-_DURATION_EXACT = 2
-_DURATION_CLOSE = 5
 
 # A compilation cut carries no usable artist signal, so the album name and the
 # running time carry the match instead. _COMPILATION_ALBUM is how closely the
@@ -31,68 +33,6 @@ _DURATION_CLOSE = 5
 # match is worth — below a real performer credit, so it never outranks one.
 _COMPILATION_ALBUM = 0.8
 _COMPILATION_CREDIT = 0.75
-
-# Release noise that Spotify appends to titles but Qobuz usually doesn't
-# carry: remasters, editions, versions, "from the ... soundtrack" tails,
-# featuring credits. Stripped from both sides before comparing titles and
-# building search queries, so "Hey You - 2011 Remastered Version" can match
-# "Hey You".
-_BRACKET_NOISE = re.compile(
-    r"[([{][^)\]}]*"
-    r"(?:remaster|reissue|deluxe|anniversar|expanded|edition|explicit"
-    r"|mono|stereo|version|edit|session|reimagin|from the)"
-    r"[^)\]}]*[)\]}]",
-    re.IGNORECASE,
-)
-_TAIL_NOISE = re.compile(
-    r"\s+-\s+[^-]*"
-    r"(?:remaster|reissue|edition|version|edit|session|reimagin|from the)"
-    r"[^-]*$",
-    re.IGNORECASE,
-)
-_FEAT_NOISE = re.compile(
-    r"[([{]\s*(?:feat|ft|featuring|with)\b[^)\]}]*[)\]}]"
-    r"|\s+(?:feat|featuring)\b[^()]*$"
-    r"|\s+-\s+(?:feat|ft|featuring|with)\b[^()]*$",
-    re.IGNORECASE,
-)
-
-
-def _normalize(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.casefold())
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    latin = re.sub(r"[^a-z0-9]+", " ", stripped).strip()
-    if latin:
-        return latin
-    # Non-Latin scripts (Persian, Arabic, CJK, ...) survive NFKD untouched;
-    # keep their letters and digits so such titles stay comparable instead
-    # of collapsing to an empty string that would match every other title.
-    return re.sub(r"[^\w]+", " ", stripped).strip().replace("_", " ").strip()
-
-
-def _clean_title(title: str) -> str:
-    """Drop release noise and featuring credits from a track title."""
-    cleaned = _BRACKET_NOISE.sub(" ", title)
-    cleaned = _TAIL_NOISE.sub(" ", cleaned)
-    cleaned = _FEAT_NOISE.sub(" ", cleaned)
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
-# Soundtrack wording Spotify puts in the album name and Qobuz usually leaves
-# off: "La La Land (Original Motion Picture Soundtrack)" and "La La Land" name
-# the same release. Kept separate from _BRACKET_NOISE, which cleans titles —
-# widening that one would change title matching everywhere.
-_ALBUM_NOISE = re.compile(
-    r"[([{][^)\]}]*"
-    r"(?:original motion picture|motion picture|soundtrack|ost\b)"
-    r"[^)\]}]*[)\]}]",
-    re.IGNORECASE,
-)
-
-
-def _clean_album(album: str) -> str:
-    """Album name without its soundtrack wording."""
-    return re.sub(r"\s+", " ", _ALBUM_NOISE.sub(" ", album)).strip()
 
 
 def _is_compilation_cut(spotify: Track) -> bool:
@@ -106,27 +46,6 @@ def _is_compilation_cut(spotify: Track) -> bool:
     if not album_artist:
         return False
     return _normalize(album_artist) != _normalize(spotify.artist)
-
-
-def _similarity(left: str, right: str) -> float:
-    a, b = _normalize(left), _normalize(right)
-    if not a or not b:
-        # an empty (normalized) side carries no signal: calling it a 100%
-        # match — which difflib would — is how foreign-script tracks used
-        # to match random candidates
-        return 0.0
-    return difflib.SequenceMatcher(None, a, b).ratio()
-
-
-def _duration_score(left: int | None, right: int | None) -> float:
-    if left is None or right is None:
-        return 0.5
-    difference = abs(left - right)
-    if difference <= _DURATION_EXACT:
-        return 1.0
-    if difference <= _DURATION_CLOSE:
-        return 0.6
-    return 0.0
 
 
 def _score_track(spotify: Track, candidate: Track) -> float:
@@ -168,9 +87,9 @@ def _spotify_track(payload: dict) -> Track:
         id=f"spotify:{payload['id']}",
         title=payload.get("name", ""),
         artist=payload.get("artists", [{}])[0].get("name", ""),
-        album=album.get("name", ""),
+        album=album.get("name") or None,
         duration_seconds=payload.get("duration_ms", 0) // 1000,
-        album_artist=(album.get("artists") or [{}])[0].get("name"),
+        album_artist=(album.get("artists") or [{}])[0].get("name") or None,
     )
 
 
