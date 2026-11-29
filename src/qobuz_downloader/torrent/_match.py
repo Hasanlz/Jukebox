@@ -88,16 +88,31 @@ _REASON_PRIORITY = (
 )
 
 # Album component weights sum to 1.0.  An unknown component is neutral (0.5)
-# so missing platform metadata does not punish a release.  The title weight is
-# deliberately larger than every other component combined: a wrong album by
-# the right artist must stay below MATCH_THRESHOLD even with a perfect year
-# and track count.
+# so missing platform metadata does not punish a release.
+#
+# The weights cannot, on their own, keep a wrong album by the right artist
+# below MATCH_THRESHOLD: a title similarity of 0.83 plus a perfect artist,
+# year and track count already clears 0.6, and a long title with one extra
+# word can score 0.96.  The title therefore has to pass ALBUM_TITLE_FLOOR as a
+# gate *before* the other components contribute anything.
 ALBUM_TITLE_WEIGHT = 0.50
 ALBUM_ARTIST_WEIGHT = 0.22
 ALBUM_YEAR_WEIGHT = 0.08
 ALBUM_COUNT_WEIGHT = 0.10
 ALBUM_EDITION_WEIGHT = 0.10
 NEUTRAL = 0.5
+
+# A title below this confidence is a different album, however well the year,
+# track count and edition agree.  The value accepts punctuation/case/edition
+# variants (which normalize to an exact match) and a release that merely drops
+# a leading article, while rejecting near-duplicates such as "Album 2",
+# "The Album", "Another Album" and "Album Live".
+ALBUM_TITLE_FLOOR = 0.85
+
+# A leading article dropped from the release title does not name another
+# album ("The Wall" vs "Wall").  The reverse is not tolerated: a release that
+# adds "The" to "Album" is a different album, per the near-duplicate case.
+_LEADING_ARTICLES = frozenset({"the", "a", "an"})
 
 # Track components mirror the streaming matcher: title carries most of the
 # signal, artist proves identity, duration separates recordings.
@@ -250,6 +265,17 @@ def score_album(release: Release, acquisition: Album | Any) -> float:
     if not wanted_album or not release_album:
         return 0.0
 
+    penalty_hits = _penalty_hits(
+        parsed, release.title, _acquisition_text(acquisition)
+    )
+    if not _album_title_agrees(
+        wanted_album, release_album, (name for name, _ in penalty_hits)
+    ):
+        # A different album by the right artist, or the right album as the
+        # wrong kind of release (a live/karaoke tag the request did not ask
+        # for).  No combination of year, track count or edition may rescue it.
+        return 0.0
+
     title = similarity(wanted_album, release_album)
     artist = similarity(_acquisition_artist(acquisition), parsed.get("artist"))
 
@@ -280,7 +306,7 @@ def score_album(release: Release, acquisition: Album | Any) -> float:
         # different release.  Compilations take the VA branch above instead.
         score *= 0.5
 
-    penalty = _penalty(parsed, release.title, _acquisition_text(acquisition))
+    penalty = min(sum(weight for _, weight in penalty_hits), 0.95)
     return _clamp(score - penalty)
 
 
@@ -703,6 +729,57 @@ def _album_text(value: str | None) -> str:
     return clean_album(clean_title(value))
 
 
+def _album_title_agrees(
+    wanted: str, release: str, release_kind: Iterable[str] = ()
+) -> bool:
+    """Whether ``release`` names the same album as ``wanted``.
+
+    Character similarity alone is not enough.  It is length-normalized, so a
+    single extra word disappears on a long title ("The Dark Side of the Moon"
+    vs "The Dark Side of the Moon 2" is 0.96) and still clears the threshold
+    on a short one once year and track count are perfect ("Album 2" is 0.83).
+    A whole word that the request does not name changes which album this is.
+
+    ``release_kind`` carries release-kind tags (live, karaoke, ...) that the
+    parser stripped from the album name; they are treated as part of the
+    release title, so "Album Live" is not the studio album.
+    """
+
+    wanted_tokens = normalize(wanted).split()
+    release_tokens = normalize(release).split()
+    release_tokens.extend(release_kind)
+    if not wanted_tokens or not release_tokens:
+        return False
+    if wanted_tokens == release_tokens:
+        return True
+    if (
+        len(wanted_tokens) == len(release_tokens) + 1
+        and wanted_tokens[0] in _LEADING_ARTICLES
+        and wanted_tokens[1:] == release_tokens
+    ):
+        # A release may omit a leading article ("The Wall" -> "Wall").
+        return True
+
+    wanted_set = set(wanted_tokens)
+    release_set = set(release_tokens)
+    if release_set > wanted_set:
+        # The release adds a word ("Album 2", "The Album", "Another Album",
+        # "Album Live", "... Moon 2").
+        return False
+    if release_set < wanted_set:
+        # A missing non-article word names a different album ("Album 2" ->
+        # "Album").
+        return False
+
+    # Same words in a different order or with a repeated word, or a spelling
+    # variant: fall back to fuzzy matching.  A change in word count is still a
+    # different album (the dropped-article case returned above), so a typo or
+    # spelling variant must keep the same number of words.
+    if len(wanted_tokens) != len(release_tokens):
+        return False
+    return similarity(wanted, release) >= ALBUM_TITLE_FLOOR
+
+
 def _year_score(wanted: int | None, got: Any) -> float:
     got_year = _as_int(got)
     if wanted is None or got_year is None:
@@ -772,25 +849,36 @@ def _parsed_duration(parsed: dict[str, Any]) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-def _penalty(
+def _penalty_hits(
     parsed: dict[str, Any], raw_title: str, acquisition_text: str
-) -> float:
-    """Sum the release-kind penalties, skipping concepts the request names.
+) -> tuple[tuple[str, float], ...]:
+    """Penalty concepts on the release that the request did not name.
 
     An acquisition for ``Live at Wembley`` must not be penalised merely for
     being live, so a keyword present in the wanted album/artist/title is not
-    treated as noise on the release.
+    treated as release noise.  Returning the names as well as the weights lets
+    the album title gate treat them as extra title words.
     """
 
     haystack = " ".join(
         [raw_title, *(str(edition) for edition in parsed.get("editions") or ())]
     )
-    total = 0.0
-    for name, pattern, weight in _PENALTY_PATTERNS:
-        if _contains_word(acquisition_text, name):
-            continue
-        if pattern.search(haystack):
-            total += weight
+    return tuple(
+        (name, weight)
+        for name, pattern, weight in _PENALTY_PATTERNS
+        if not _contains_word(acquisition_text, name) and pattern.search(haystack)
+    )
+
+
+def _penalty(
+    parsed: dict[str, Any], raw_title: str, acquisition_text: str
+) -> float:
+    """Sum the release-kind penalties, skipping concepts the request names."""
+
+    total = sum(
+        weight
+        for _, weight in _penalty_hits(parsed, raw_title, acquisition_text)
+    )
     return min(total, 0.95)
 
 
