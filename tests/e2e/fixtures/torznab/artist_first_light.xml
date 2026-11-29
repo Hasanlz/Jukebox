@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Fake Indexer</title>
+    <item>
+      <title>Nova Vale - First Light (2019) [FLAC 16-44] 2 tracks</title>
+      <guid>https://indexer.invalid/details/first-light</guid>
+      <link>magnet:?xt=urn:btih:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3&amp;dn=First+Light</link>
+      <torznab:attr name="category" value="3040" />
+      <torznab:attr name="size" value="900000" />
+      <torznab:attr name="seeders" value="9" />
+      <torznab:attr name="peers" value="1" />
+      <torznab:attr name="infohash" value="c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3&amp;dn=First+Light" />
+    </item>
+  </channel>
+</rss>

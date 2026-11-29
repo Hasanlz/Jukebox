@@ -1,0 +1,20 @@
+{
+  "platform": "tidal",
+  "kind": "track",
+  "id": "501",
+  "url": "https://tidal.com/track/501",
+  "track": {
+    "id": "501",
+    "title": "Aurora Skies",
+    "artist": "Nova Vale",
+    "album": "Aurora Skies",
+    "album_artist": "Nova Vale",
+    "track_number": 1,
+    "track_total": 1,
+    "duration_seconds": 240,
+    "disc_number": 1,
+    "year": 2021,
+    "platform": "tidal",
+    "native_id": "501"
+  }
+}

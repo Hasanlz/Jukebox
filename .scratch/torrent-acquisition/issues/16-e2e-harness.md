@@ -1,6 +1,6 @@
 # 16 — Offline end-to-end harness
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/19
 Type: task
 Blocked by: 07, 10, 13
@@ -51,13 +51,13 @@ services.
 
 ## Acceptance criteria
 
-- [ ] `pytest tests/e2e` passes offline and deterministically.
-- [ ] The harness asserts no external network access.
-- [ ] All ten scenarios above pass.
-- [ ] A resume scenario proves the torrent is reattached, not re-added.
-- [ ] The queue ends with the expected complete/unmatched/failed counts.
-- [ ] The report contains indexer names, actual quality and fallback notes.
-- [ ] The harness can be run in CI with no credentials, no qBittorrent and no
+- [x] `pytest tests/e2e` passes offline and deterministically.
+- [x] The harness asserts no external network access.
+- [x] All ten scenarios above pass.
+- [x] A resume scenario proves the torrent is reattached, not re-added.
+- [x] The queue ends with the expected complete/unmatched/failed counts.
+- [x] The report contains indexer names, actual quality and fallback notes.
+- [x] The harness can be run in CI with no credentials, no qBittorrent and no
       Prowlarr/Jackett.
 
 ## Notes

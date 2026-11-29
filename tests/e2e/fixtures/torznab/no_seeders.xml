@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Fake Indexer</title>
+    <item>
+      <title>Nova Vale - Night Drive (2020) [FLAC 16-44] 3 tracks</title>
+      <guid>https://indexer.invalid/details/night-drive-dead</guid>
+      <link>magnet:?xt=urn:btih:1818181818181818181818181818181818181818&amp;dn=Night+Drive</link>
+      <torznab:attr name="category" value="3040" />
+      <torznab:attr name="size" value="1500000" />
+      <torznab:attr name="seeders" value="0" />
+      <torznab:attr name="peers" value="0" />
+      <torznab:attr name="infohash" value="1818181818181818181818181818181818181818" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:1818181818181818181818181818181818181818&amp;dn=Night+Drive" />
+    </item>
+  </channel>
+</rss>
