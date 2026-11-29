@@ -1,6 +1,6 @@
 # 09 — Release matcher and selection policy
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/12
 Type: task
 Blocked by: 07, 08
