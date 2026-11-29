@@ -13,6 +13,16 @@ from qobuz_downloader.torrent._indexer import (
     parse_torznab,
     redact,
 )
+from qobuz_downloader.torrent._match import (
+    MATCH_THRESHOLD,
+    CandidateCache,
+    RankedRelease,
+    Selection,
+    choose,
+    score_album,
+    score_track,
+    search_queries,
+)
 from qobuz_downloader.torrent._qbittorrent import (
     AuthenticationError,
     QBittorrentClient,
@@ -42,13 +52,17 @@ from qobuz_downloader.torrent._release import (
 
 __all__ = [
     "AuthenticationError",
+    "CandidateCache",
     "DEFAULT_CATEGORIES",
     "IndexerError",
     "LiveTorznab",
+    "MATCH_THRESHOLD",
     "ParsedRelease",
     "QBittorrentClient",
     "QBittorrentConfig",
     "QBittorrentError",
+    "RankedRelease",
+    "Selection",
     "TorrentClient",
     "TorrentComplete",
     "TorrentFailure",
@@ -61,6 +75,7 @@ __all__ = [
     "TorrentState",
     "TorrentStatus",
     "TorznabIndexer",
+    "choose",
     "classify_quality",
     "info_hash_from_magnet",
     "info_hash_from_torrent",
@@ -69,4 +84,7 @@ __all__ = [
     "parse_release",
     "parse_torznab",
     "redact",
+    "score_album",
+    "score_track",
+    "search_queries",
 ]
