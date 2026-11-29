@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Fake Indexer</title>
+    <item>
+      <title>Nova Vale - Aurora Skies (2021) [MP3 320]</title>
+      <guid>https://indexer.invalid/details/aurora-lossy</guid>
+      <link>magnet:?xt=urn:btih:0707070707070707070707070707070707070707&amp;dn=Aurora+Skies</link>
+      <torznab:attr name="category" value="3010" />
+      <torznab:attr name="size" value="600000" />
+      <torznab:attr name="seeders" value="8" />
+      <torznab:attr name="peers" value="1" />
+      <torznab:attr name="infohash" value="0707070707070707070707070707070707070707" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:0707070707070707070707070707070707070707&amp;dn=Aurora+Skies" />
+    </item>
+  </channel>
+</rss>

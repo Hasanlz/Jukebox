@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Fake Indexer</title>
+    <item>
+      <title>Nova Vale - Aurora Skies (2021) [FLAC 16-44]</title>
+      <guid>https://indexer.invalid/details/single</guid>
+      <link>magnet:?xt=urn:btih:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1&amp;dn=Aurora+Skies</link>
+      <torznab:attr name="category" value="3040" />
+      <torznab:attr name="size" value="1000000" />
+      <torznab:attr name="seeders" value="15" />
+      <torznab:attr name="peers" value="2" />
+      <torznab:attr name="infohash" value="a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1&amp;dn=Aurora+Skies" />
+    </item>
+  </channel>
+</rss>

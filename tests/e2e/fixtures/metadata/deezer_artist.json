@@ -1,0 +1,99 @@
+{
+  "platform": "deezer",
+  "kind": "artist",
+  "id": "900001",
+  "url": "https://www.deezer.com/artist/900001",
+  "artist": {
+    "id": "900001",
+    "name": "Nova Vale",
+    "platform": "deezer",
+    "native_id": "900001",
+    "url": "https://www.deezer.com/artist/900001"
+  },
+  "albums": [
+    {
+      "album": {
+        "id": "900002",
+        "title": "First Light",
+        "artist": "Nova Vale",
+        "album_artist": "Nova Vale",
+        "year": 2019,
+        "tracks_count": 2,
+        "platform": "deezer",
+        "native_id": "900002"
+      },
+      "tracks": [
+        {
+          "id": "d1",
+          "title": "Dawn",
+          "artist": "Nova Vale",
+          "album": "First Light",
+          "album_artist": "Nova Vale",
+          "track_number": 1,
+          "track_total": 2,
+          "duration_seconds": 150,
+          "disc_number": 1,
+          "year": 2019,
+          "platform": "deezer",
+          "native_id": "d1"
+        },
+        {
+          "id": "d2",
+          "title": "Dusk",
+          "artist": "Nova Vale",
+          "album": "First Light",
+          "album_artist": "Nova Vale",
+          "track_number": 2,
+          "track_total": 2,
+          "duration_seconds": 170,
+          "disc_number": 1,
+          "year": 2019,
+          "platform": "deezer",
+          "native_id": "d2"
+        }
+      ]
+    },
+    {
+      "album": {
+        "id": "900003",
+        "title": "Second Wave",
+        "artist": "Nova Vale",
+        "album_artist": "Nova Vale",
+        "year": 2022,
+        "tracks_count": 2,
+        "platform": "deezer",
+        "native_id": "900003"
+      },
+      "tracks": [
+        {
+          "id": "d3",
+          "title": "Tide",
+          "artist": "Nova Vale",
+          "album": "Second Wave",
+          "album_artist": "Nova Vale",
+          "track_number": 1,
+          "track_total": 2,
+          "duration_seconds": 190,
+          "disc_number": 1,
+          "year": 2022,
+          "platform": "deezer",
+          "native_id": "d3"
+        },
+        {
+          "id": "d4",
+          "title": "Undertow",
+          "artist": "Nova Vale",
+          "album": "Second Wave",
+          "album_artist": "Nova Vale",
+          "track_number": 2,
+          "track_total": 2,
+          "duration_seconds": 210,
+          "disc_number": 1,
+          "year": 2022,
+          "platform": "deezer",
+          "native_id": "d4"
+        }
+      ]
+    }
+  ]
+}

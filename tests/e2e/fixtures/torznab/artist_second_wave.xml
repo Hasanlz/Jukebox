@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+  <channel>
+    <title>Fake Indexer</title>
+    <item>
+      <title>Nova Vale - Second Wave (2022) [FLAC 16-44] 2 tracks</title>
+      <guid>https://indexer.invalid/details/second-wave</guid>
+      <link>magnet:?xt=urn:btih:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4&amp;dn=Second+Wave</link>
+      <torznab:attr name="category" value="3040" />
+      <torznab:attr name="size" value="950000" />
+      <torznab:attr name="seeders" value="7" />
+      <torznab:attr name="peers" value="2" />
+      <torznab:attr name="infohash" value="d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4" />
+      <torznab:attr name="magneturl" value="magnet:?xt=urn:btih:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4&amp;dn=Second+Wave" />
+    </item>
+  </channel>
+</rss>
