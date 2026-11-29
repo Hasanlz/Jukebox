@@ -1,6 +1,6 @@
 # 04 — Qobuz intake without a subscription
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/7
 Type: task
 Blocked by: 02
@@ -39,17 +39,17 @@ subscription, or token from the user.
 
 ## Acceptance criteria
 
-- [ ] A Qobuz track/album/artist/playlist URL resolves with no `QOBUZ_*`
+- [x] A Qobuz track/album/artist/playlist URL resolves with no `QOBUZ_*`
       environment variables and no account.
-- [ ] A free Qobuz account is irrelevant: no code path inspects
+- [x] A free Qobuz account is irrelevant: no code path inspects
       `credential.parameters`.
-- [ ] Artist URLs expand to every album returned by the platform, with each
+- [x] Artist URLs expand to every album returned by the platform, with each
       album's tracks.
-- [ ] Album tracks carry disc numbers and track totals.
-- [ ] An expired anonymous token triggers one refresh and the request succeeds.
-- [ ] A definitive 404 maps to a `metadata error`, not a credential error.
-- [ ] Intake never imports `qobuz.live`'s streaming methods.
-- [ ] Offline tests cover the four item kinds and the token refresh.
+- [x] Album tracks carry disc numbers and track totals.
+- [x] An expired anonymous token triggers one refresh and the request succeeds.
+- [x] A definitive 404 maps to a `metadata error`, not a credential error.
+- [x] Intake never imports `qobuz.live`'s streaming methods.
+- [x] Offline tests cover the four item kinds and the token refresh.
 
 ## Notes
 
