@@ -1,6 +1,6 @@
 # 11 — Acquisition planner and orchestrator
 
-Status: ready-for-agent
+Status: done
 GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/14
 Type: task
 Blocked by: 02, 09, 10

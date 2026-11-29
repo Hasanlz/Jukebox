@@ -1,0 +1,1384 @@
+"""Orchestrate searching, downloading and importing acquisitions.
+
+:class:`AcquisitionRunner` is the loop that turns planned acquisitions into
+completed wanted occurrences.  It owns no filename or tagging logic: the
+:class:`Importer` protocol (implemented by ticket 12) maps torrent contents to
+wanted occurrences and writes library files.  Network effects stay in the
+indexer, the torrent client and the importer.
+
+The loop, per acquisition:
+
+1. load or create the acquisition row;
+2. reattach to a persisted torrent hash (resume) instead of re-adding it;
+3. generate queries and search, caching answers per normalized query;
+4. select a release, recording every rejected candidate and its reason;
+5. preflight free space;
+6. add the torrent with a per-hash save path and persist the hash *before*
+   waiting;
+7. wait, import the wanted files and mark those occurrences complete;
+8. leave occurrences a partial pack did not contain pending and try the next
+   candidate;
+9. remove torrent + data by default, or leave it seeding with
+   ``keep_torrents``.
+
+Failures are local to an acquisition: one bad album never aborts the rest.
+Five consecutive hard failures stop the run, leaving unprocessed queue rows
+pending.
+"""
+
+from __future__ import annotations
+
+import inspect
+import logging
+import shutil
+import tempfile
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
+
+from qobuz_downloader.domain import Quality, Release
+from qobuz_downloader.queue import Queue
+from qobuz_downloader.queue._model import (
+    Acquisition,
+    Candidate,
+    State,
+    TorrentRecord,
+    WantedOccurrence,
+    release_identity,
+)
+from qobuz_downloader.torrent._indexer import IndexerError
+from qobuz_downloader.torrent._match import (
+    REASON_NO_RELEASE,
+    CandidateCache,
+    Selection,
+    choose,
+    search_queries,
+)
+from qobuz_downloader.torrent._planner import AcquisitionPlan, plan
+from qobuz_downloader.torrent._qbittorrent import (
+    TorrentComplete,
+    TorrentFailure,
+    TorrentSource,
+    info_hash_from_magnet,
+    normalize_info_hash,
+)
+
+log = logging.getLogger(__name__)
+
+#: Five consecutive hard failures stop the run, mirroring the streaming CLI.
+MAX_CONSECUTIVE_FAILURES = 5
+
+#: Taxonomy strings owned by ticket 09/11.  Keeping them here as constants
+#: makes the progress queue and CLI output agree without importing prose.
+REASON_INDEXER = "indexer error"
+REASON_DOWNLOAD = "download failed"
+REASON_IMPORT = "import failed"
+REASON_NO_SPACE = "not enough free disk space"
+
+
+class ImportedTrack:
+    """One library file produced by the importer for a wanted occurrence."""
+
+    __slots__ = ("key", "path", "quality")
+
+    def __init__(
+        self,
+        key: str,
+        path: str | Path,
+        quality: Quality | int | None = None,
+    ) -> None:
+        self.key = key
+        self.path = str(path)
+        self.quality = None if quality is None else Quality(quality)
+
+    def __repr__(self) -> str:
+        return (
+            f"ImportedTrack(key={self.key!r}, path={self.path!r},"
+            f" quality={self.quality!r})"
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, ImportedTrack)
+            and (self.key, self.path, self.quality)
+            == (other.key, other.path, other.quality)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ImportResult:
+    """What the importer did with one completed torrent.
+
+    ``imported`` names the completed occurrences and their library paths;
+    ``missing`` and ``failed`` name keys the torrent did not satisfy.  Missing
+    occurrences stay pending so the runner can try the next candidate.
+    """
+
+    imported: tuple[ImportedTrack, ...] = ()
+    missing: tuple[str, ...] = ()
+    failed: tuple[tuple[str, str], ...] = ()
+    reason: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.imported) and not self.missing and not self.failed
+
+    @property
+    def imported_keys(self) -> set[str]:
+        return {item.key for item in self.imported}
+
+
+@runtime_checkable
+class Importer(Protocol):
+    """The slice of ticket 12 the orchestrator depends on."""
+
+    def import_torrent(
+        self,
+        complete: TorrentComplete,
+        occurrences: Sequence[WantedOccurrence],
+        *,
+        quality: Quality,
+        allow_better: bool = False,
+    ) -> ImportResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ProgressEvent:
+    """One progress notification, rich enough for the CLI and TUI.
+
+    ``kind`` is one of ``searching``, ``selected``, ``downloading``,
+    ``importing``, ``done``, ``unmatched`` or ``failed``.  ``progress`` is a
+    fraction in ``[0, 1]`` and ``speed`` is bytes/second when the client
+    reports it.
+    """
+
+    kind: str
+    acquisition: Acquisition | None = None
+    occurrence: WantedOccurrence | None = None
+    release: Release | None = None
+    reason: str | None = None
+    message: str | None = None
+    progress: float | None = None
+    speed: int | None = None
+    state: str | None = None
+    path: str | None = None
+    quality: Quality | None = None
+    indexer: str | None = None
+
+    @property
+    def event(self) -> str:
+        return self.kind
+
+    @property
+    def type(self) -> str:
+        return self.kind
+
+    @property
+    def percent(self) -> float | None:
+        return None if self.progress is None else self.progress * 100.0
+
+    @property
+    def title(self) -> str | None:
+        if self.occurrence is not None:
+            return self.occurrence.track.title
+        if self.acquisition is not None:
+            return self.acquisition.title
+        return None
+
+    @property
+    def artist(self) -> str | None:
+        if self.occurrence is not None:
+            return self.occurrence.track.artist
+        if self.acquisition is not None:
+            return self.acquisition.artist
+        return None
+
+    @property
+    def album(self) -> str | None:
+        if self.acquisition is not None:
+            return self.acquisition.album
+        return None
+
+    @property
+    def current_release(self) -> Release | None:
+        return self.release
+
+
+@dataclass(frozen=True, slots=True)
+class RunReport:
+    """Outcome of one :meth:`AcquisitionRunner.run` call."""
+
+    plans: tuple[AcquisitionPlan, ...] = ()
+    completed: tuple[str, ...] = ()
+    unmatched: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+    stopped: bool = False
+    reason: str | None = None
+
+    @property
+    def planned(self) -> int:
+        return len(self.plans)
+
+    @property
+    def complete_count(self) -> int:
+        return len(self.completed)
+
+    @property
+    def unmatched_count(self) -> int:
+        return len(self.unmatched)
+
+    @property
+    def failed_count(self) -> int:
+        return len(self.failed)
+
+
+@dataclass(frozen=True, slots=True)
+class _SearchResult:
+    selection: Selection
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _DownloadResult:
+    complete: TorrentComplete | None = None
+    info_hash: str | None = None
+    save_path: Path | None = None
+    reason: str | None = None
+    attempts: int = 0
+
+    @property
+    def ok(self) -> bool:
+        return self.complete is not None
+
+
+@dataclass(frozen=True, slots=True)
+class _ImportOutcome:
+    imported: tuple[WantedOccurrence, ...] = ()
+    remaining: tuple[WantedOccurrence, ...] = ()
+    reason: str | None = None
+    hard: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _PlanOutcome:
+    completed: tuple[str, ...] = ()
+    unmatched: tuple[str, ...] = ()
+    failed: tuple[str, ...] = ()
+    hard: bool = False
+    state: State = State.COMPLETE
+    reason: str | None = None
+
+
+class AcquisitionRunner:
+    """The acquisition loop described in ticket 11."""
+
+    def __init__(
+        self,
+        indexer: Any,
+        selector: Any,
+        client: Any,
+        importer: Importer,
+        queue: Queue,
+        progress: Callable[[ProgressEvent], None] | None = None,
+        *,
+        quality: Quality | int = Quality.HIRES_192,
+        allow_lossy: bool = False,
+        allow_better: bool = False,
+        min_seeders: int = 1,
+        max_parallel: int = 1,
+        keep_torrents: bool = False,
+        limit: int | None = None,
+        download_root: str | Path | None = None,
+        save_root: str | Path | None = None,
+        save_path: str | Path | None = None,
+        import_root: str | Path | None = None,
+        import_path: str | Path | None = None,
+        free_space: Callable[[Path], int | None] | int | None = None,
+        free_bytes: int | None = None,
+        max_attempts: int = 2,
+        max_consecutive_failures: int = MAX_CONSECUTIVE_FAILURES,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if int(max_parallel) < 1:
+            raise ValueError("max_parallel must be at least 1")
+        if int(max_attempts) < 1:
+            raise ValueError("max_attempts must be at least 1")
+        self.indexer = indexer
+        self.selector = selector
+        self.client = client
+        self.importer = importer
+        self.queue = queue
+        self.progress = progress
+        self.quality = Quality(quality)
+        self.allow_lossy = allow_lossy
+        self.allow_better = allow_better
+        self.min_seeders = min_seeders
+        # Exposed for the CLI/TUI; the loop is intentionally serial by
+        # default because album packs already saturate a swarm connection.
+        self.max_parallel = int(max_parallel)
+        self.keep_torrents = keep_torrents
+        self.limit = limit
+        self.max_attempts = int(max_attempts)
+        self.max_consecutive_failures = int(max_consecutive_failures)
+        self._sleep = sleep
+        self._free_space = free_space if free_space is not None else free_bytes
+        self._download_root = Path(
+            download_root
+            or save_root
+            or save_path
+            or Path(tempfile.gettempdir()) / "qobuz-downloader"
+        )
+        self._import_root = Path(import_root or import_path) if (import_root or import_path) else None
+        self._cache = CandidateCache()
+        self._consecutive_failures = 0
+        self._stopped = False
+
+    # -- public API ------------------------------------------------------
+    def run(
+        self,
+        occurrences: Iterable[WantedOccurrence] | Iterable[AcquisitionPlan] | None = None,
+        *,
+        limit: int | None = None,
+    ) -> RunReport:
+        """Plan (or accept existing plans) and acquire everything possible.
+
+        With no argument the queue's pending rows are drained.  A caller may
+        pass raw occurrences (``limit`` then applies) or ready-made
+        :class:`AcquisitionPlan` values for a dry-run/CLI preview.
+        """
+
+        source = list(self.queue.occurrences()) if occurrences is None else list(occurrences)
+        if source and all(isinstance(item, AcquisitionPlan) for item in source):
+            plans = list(source)  # type: ignore[arg-type]
+        else:
+            plans = plan(
+                source,  # type: ignore[arg-type]
+                self.limit if limit is None else limit,
+            )
+
+        completed: list[str] = []
+        unmatched: list[str] = []
+        failed: list[str] = []
+        self._consecutive_failures = 0
+        self._stopped = False
+        stop_reason: str | None = None
+
+        for item in plans:
+            if self._stopped:
+                break
+            acquisition = self._ensure_rows(item)
+            try:
+                outcome = self._acquire(item, acquisition)
+            except Exception as error:  # noqa: BLE001 - one plan must not abort the run
+                # A programming error should still be visible, but a single
+                # acquisition failure must never corrupt the rest of the queue.
+                log.exception("acquisition %s failed unexpectedly", item.id)
+                reason = f"{REASON_DOWNLOAD}: {type(error).__name__}: {error}"
+                self._finish_remaining(
+                    item, acquisition, list(item.occurrences), reason, hard=True
+                )
+                outcome = _PlanOutcome(
+                    failed=tuple(occ.key for occ in item.occurrences),
+                    hard=True,
+                    state=State.FAILED,
+                    reason=reason,
+                )
+
+            completed.extend(outcome.completed)
+            unmatched.extend(outcome.unmatched)
+            failed.extend(outcome.failed)
+
+            if outcome.hard:
+                self._consecutive_failures += 1
+                if self._consecutive_failures >= self.max_consecutive_failures:
+                    self._stopped = True
+                    stop_reason = (
+                        f"{self._consecutive_failures} consecutive hard failures"
+                    )
+            else:
+                self._consecutive_failures = 0
+
+        return RunReport(
+            plans=tuple(plans),
+            completed=tuple(completed),
+            unmatched=tuple(unmatched),
+            failed=tuple(failed),
+            stopped=self._stopped,
+            reason=stop_reason,
+        )
+
+    # -- setup -----------------------------------------------------------
+    def _ensure_rows(self, item: AcquisitionPlan) -> Acquisition:
+        acquisition = self.queue.acquisition(item.acquisition.id)
+        if acquisition is None:
+            acquisition = self.queue.upsert_acquisition(item.acquisition)
+        else:
+            # The planner may have decided the group is a track acquisition
+            # even though the queue row was first created as an album (a
+            # single playlist entry with album metadata).  Refresh the
+            # descriptive fields without losing state/attempts/selected.
+            refreshed = replace(
+                acquisition,
+                kind=item.acquisition.kind,
+                title=item.acquisition.title,
+                artist=item.acquisition.artist,
+                album=item.acquisition.album,
+                year=item.acquisition.year,
+                platform=item.acquisition.platform,
+                native_id=item.acquisition.native_id,
+            )
+            if refreshed != acquisition:
+                acquisition = self.queue.upsert_acquisition(refreshed)
+        missing = [
+            occurrence
+            for occurrence in item.occurrences
+            if self.queue.occurrence(occurrence.key) is None
+        ]
+        if missing:
+            self.queue.add_occurrences(missing)
+        return self._refresh_acquisition(acquisition.id)
+
+    def _refresh_acquisition(self, identifier: str) -> Acquisition:
+        return self.queue.acquisition(identifier) or self.queue.upsert_acquisition(
+            Acquisition(id=identifier, key=identifier, title="", artist="", kind="track")
+        )
+
+    # -- acquisition loop ------------------------------------------------
+    def _acquire(self, item: AcquisitionPlan, acquisition: Acquisition) -> _PlanOutcome:
+        remaining = list(item.occurrences)
+        if not remaining:
+            return _PlanOutcome(state=State.COMPLETE)
+
+        self._state(acquisition.id, State.SEARCHING)
+        self._emit("searching", acquisition=acquisition)
+
+        last_reason: str | None = None
+        hard_reason = False
+        completed: list[str] = []
+
+        # 1. Resume: a persisted hash that is still present in qBittorrent is
+        #    waited on and imported; it is never re-added.
+        resumed = self._resume_record(acquisition)
+        if resumed is not None:
+            resumed_release = self._selected_release(acquisition)
+            resumed_outcome = self._process_resumed(
+                item, acquisition, resumed, resumed_release, remaining
+            )
+            completed.extend(
+                occurrence.key for occurrence in resumed_outcome.imported
+            )
+            remaining = list(resumed_outcome.remaining)
+            if not remaining:
+                self._state(acquisition.id, State.COMPLETE)
+                return _PlanOutcome(
+                    completed=tuple(completed), state=State.COMPLETE
+                )
+            last_reason = resumed_outcome.reason
+            hard_reason = resumed_outcome.hard
+
+        # 2. Search and select.
+        search = self._search(acquisition)
+        if not search.selection.selected:
+            reason = search.reason or search.selection.reason or REASON_NO_RELEASE
+            hard = reason.startswith(REASON_INDEXER)
+            outcome = self._finish_remaining(
+                item, acquisition, remaining, reason, hard=hard
+            )
+            return self._merge_outcome(completed, outcome)
+
+        # 3. Try candidates best-first.  A failed release is retried once,
+        #    then the next candidate is tried for the still-wanted tracks.
+        for ranked in search.selection.selected:
+            if not remaining:
+                break
+            release = ranked.release
+            if self._is_exhausted(acquisition, release):
+                candidate = self._candidate(acquisition, release)
+                last_reason = (
+                    f"{REASON_DOWNLOAD}: {candidate.reason}"
+                    if candidate and candidate.reason
+                    else f"{REASON_DOWNLOAD}: release previously failed"
+                )
+                hard_reason = True
+                continue
+
+            self._emit(
+                "selected", acquisition=acquisition, release=release
+            )
+            space_reason = self._preflight(release)
+            if space_reason is not None:
+                self._record_candidate(acquisition, release, reason=space_reason)
+                last_reason = space_reason
+                hard_reason = True
+                continue
+
+            download = self._download(item, acquisition, release)
+            if not download.ok:
+                last_reason = download.reason or f"{REASON_DOWNLOAD}: unknown error"
+                hard_reason = True
+                continue
+
+            result = self._import(
+                item, acquisition, download.complete, release, remaining
+            )
+            completed.extend(
+                occurrence.key for occurrence in result.imported
+            )
+            imported_keys = {occurrence.key for occurrence in result.imported}
+            if imported_keys:
+                remaining = [
+                    occurrence
+                    for occurrence in remaining
+                    if occurrence.key not in imported_keys
+                ]
+            if not remaining:
+                self._state(acquisition.id, State.COMPLETE)
+                self._cleanup(download.info_hash)
+                return _PlanOutcome(
+                    completed=tuple(completed), state=State.COMPLETE
+                )
+
+            self._cleanup(download.info_hash)
+            last_reason = result.reason or f"{REASON_IMPORT}: track missing from release"
+            hard_reason = result.hard
+
+        # 4. No candidate satisfied the remaining occurrences.
+        if not last_reason:
+            last_reason = search.selection.reason or REASON_NO_RELEASE
+        outcome = self._finish_remaining(
+            item, acquisition, remaining, last_reason, hard=hard_reason
+        )
+        return self._merge_outcome(completed, outcome)
+
+    @staticmethod
+    def _merge_outcome(completed: Sequence[str], outcome: _PlanOutcome) -> _PlanOutcome:
+        return replace(
+            outcome,
+            completed=tuple(completed) + tuple(outcome.completed),
+            state=State.COMPLETE if not outcome.unmatched and not outcome.failed else outcome.state,
+        )
+
+    # -- resume ----------------------------------------------------------
+    def _resume_record(self, acquisition: Acquisition) -> TorrentRecord | None:
+        for record in reversed(self.queue.torrents(acquisition.id)):
+            if self._status(record.info_hash) is not None:
+                return record
+        return None
+
+    def _process_resumed(
+        self,
+        item: AcquisitionPlan,
+        acquisition: Acquisition,
+        record: TorrentRecord,
+        release: Release | None,
+        remaining: Sequence[WantedOccurrence],
+    ) -> _ImportOutcome:
+        self._state(acquisition.id, State.DOWNLOADING)
+        self._emit(
+            "selected",
+            acquisition=acquisition,
+            release=release,
+            message="reattached to existing torrent",
+        )
+        self._emit_downloading(acquisition, record.info_hash, release)
+
+        failure: str | None = None
+        attempts = 0
+        while attempts < self.max_attempts:
+            attempts += 1
+            try:
+                outcome = self.client.wait(record.info_hash)
+            except Exception as error:  # noqa: BLE001 - reported as a failure
+                outcome = TorrentFailure(
+                    info_hash=record.info_hash,
+                    reason="error",  # type: ignore[arg-type]
+                    message=f"{type(error).__name__}: {error}",
+                )
+            if self._is_complete(outcome):
+                complete = self._complete_from(outcome, record)
+                result = self._import(
+                    item, acquisition, complete, release, list(remaining)
+                )
+                self._cleanup(record.info_hash)
+                return result
+            failure = self._failure_reason(outcome)
+            self._record_download_failure(acquisition, release, failure)
+            self._update_torrent(record.info_hash, state="error", error=failure)
+            self._sleep(0)
+
+        return _ImportOutcome(
+            remaining=tuple(remaining),
+            reason=failure or f"{REASON_DOWNLOAD}: persisted torrent failed",
+            hard=True,
+        )
+
+    # -- search and selection -------------------------------------------
+    def _search(self, acquisition: Acquisition) -> _SearchResult:
+        releases: list[Release] = []
+        seen: set[str] = set()
+        error: str | None = None
+
+        for query in search_queries(acquisition):
+            cached = self._cache.get(query)
+            if cached is None:
+                try:
+                    cached = tuple(self.indexer.search(query))
+                except IndexerError as failure:
+                    error = f"{REASON_INDEXER}: {failure}"
+                    log.warning("search %r failed: %s", query, failure)
+                    continue
+                except Exception as failure:  # noqa: BLE001 - indexer boundary
+                    error = f"{REASON_INDEXER}: {type(failure).__name__}: {failure}"
+                    log.warning("search %r failed: %s", query, failure)
+                    continue
+                self._cache.put(query, cached)
+            for release in cached:
+                identity = release_identity(release)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                releases.append(release)
+
+        selection = self._choose(releases, acquisition)
+        self._record_selection(acquisition, selection)
+        if not selection.selected and error is not None:
+            return _SearchResult(selection=selection, reason=error)
+        return _SearchResult(selection=selection)
+
+    def _choose(self, releases: list[Release], acquisition: Acquisition) -> Selection:
+        selector = self.selector
+        function = selector if callable(selector) else getattr(selector, "choose", None)
+        if function is None:
+            raise TypeError("selector must be callable or expose choose()")
+
+        kwargs = {
+            "allow_lossy": self.allow_lossy,
+            "allow_better": self.allow_better,
+            "min_seeders": self.min_seeders,
+        }
+        supported = self._supported_kwargs(function, kwargs)
+        raw = function(releases, acquisition, self.quality, **supported)
+        return self._as_selection(raw)
+
+    @staticmethod
+    def _supported_kwargs(function: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+        try:
+            parameters = inspect.signature(function).parameters
+        except (TypeError, ValueError):
+            return kwargs
+        if any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters.values()
+        ):
+            return kwargs
+        return {name: value for name, value in kwargs.items() if name in parameters}
+
+    @staticmethod
+    def _as_selection(raw: Any) -> Selection:
+        if isinstance(raw, Selection):
+            return raw
+        if raw is None:
+            return Selection(reason=REASON_NO_RELEASE)
+        if isinstance(raw, Release):
+            from qobuz_downloader.torrent._match import RankedRelease
+
+            return Selection(selected=(RankedRelease(raw, 0.0),))
+        if isinstance(raw, (list, tuple)):
+            from qobuz_downloader.torrent._match import RankedRelease
+
+            selected = tuple(
+                item if hasattr(item, "release") else RankedRelease(item, 0.0)
+                for item in raw
+            )
+            return Selection(selected=selected)
+        selected = tuple(getattr(raw, "selected", ()) or ())
+        rejected = tuple(getattr(raw, "rejected", ()) or ())
+        reason = getattr(raw, "reason", None)
+        return Selection(selected=selected, rejected=rejected, reason=reason)
+
+    def _record_selection(self, acquisition: Acquisition, selection: Selection) -> None:
+        existing = {candidate.identity: candidate for candidate in self.queue.candidates(acquisition.id)}
+        for entry in selection.rejected:
+            self.queue.add_candidate(
+                Candidate(
+                    acquisition_id=acquisition.id,
+                    release=entry.release,
+                    score=entry.score,
+                    selected=False,
+                    reason=entry.reason,
+                )
+            )
+        for entry in selection.selected:
+            identity = release_identity(entry.release)
+            previous = existing.get(identity)
+            if previous is not None and previous.reason and not previous.selected:
+                # Keep the persisted failure reason; a later run must not
+                # pretend a dead release is fresh.
+                continue
+            self.queue.add_candidate(
+                Candidate(
+                    acquisition_id=acquisition.id,
+                    release=entry.release,
+                    score=entry.score,
+                    selected=False,
+                )
+            )
+
+    # -- download --------------------------------------------------------
+    def _download(
+        self,
+        item: AcquisitionPlan,
+        acquisition: Acquisition,
+        release: Release,
+    ) -> _DownloadResult:
+        source = self._source(release)
+        if source is None:
+            reason = f"{REASON_DOWNLOAD}: release has no magnet or torrent URL"
+            self._record_candidate(acquisition, release, reason=reason)
+            return _DownloadResult(reason=reason)
+
+        attempts = self._candidate_attempts(acquisition, release)
+        last_reason: str | None = None
+        info_hash = release.info_hash
+        save_path: Path | None = None
+        handle = None
+
+        while attempts < self.max_attempts:
+            attempts += 1
+            if handle is None:
+                save_path = self._save_path(acquisition, info_hash or release)
+                try:
+                    handle = self.client.add(source, save_path=str(save_path))
+                except Exception as error:  # noqa: BLE001 - client boundary
+                    last_reason = (
+                        f"{REASON_DOWNLOAD}: {type(error).__name__}: {error}"
+                    )
+                    self._record_candidate(
+                        acquisition, release, reason=last_reason
+                    )
+                    continue
+
+                info_hash = getattr(handle, "info_hash", None) or info_hash
+                if info_hash:
+                    info_hash = normalize_info_hash(info_hash) or info_hash
+                # Persist hash and state *before* waiting so a crash can
+                # reattach instead of adding the same torrent twice.
+                self._persist_torrent(
+                    acquisition,
+                    info_hash or acquisition.id,
+                    save_path,
+                    state="downloading",
+                    progress=0.0,
+                    name=getattr(handle, "name", None) or release.title,
+                )
+                self._state(acquisition.id, State.DOWNLOADING)
+                self._emit_downloading(
+                    acquisition, info_hash or acquisition.id, release
+                )
+
+            if not info_hash:
+                last_reason = f"{REASON_DOWNLOAD}: torrent hash could not be determined"
+                self._record_candidate(acquisition, release, reason=last_reason)
+                break
+
+            try:
+                outcome = self.client.wait(info_hash)
+            except Exception as error:  # noqa: BLE001 - client boundary
+                outcome = TorrentFailure(
+                    info_hash=info_hash,
+                    reason="error",  # type: ignore[arg-type]
+                    message=f"{type(error).__name__}: {error}",
+                )
+
+            if self._is_complete(outcome):
+                self._record_candidate(
+                    acquisition, release, selected=True
+                )
+                self._update_torrent(info_hash, state="complete", progress=1.0)
+                return _DownloadResult(
+                    complete=self._complete_from(
+                        outcome,
+                        TorrentRecord(
+                            info_hash=info_hash,
+                            acquisition_id=acquisition.id,
+                            save_path=str(save_path or self._download_root),
+                        ),
+                    ),
+                    info_hash=info_hash,
+                    save_path=save_path,
+                    attempts=attempts,
+                )
+
+            last_reason = self._failure_reason(outcome)
+            self._record_candidate(acquisition, release, reason=last_reason)
+            self._update_torrent(info_hash, state="error", error=last_reason)
+            # Wait on the same persisted hash once more.  Re-adding would
+            # create a duplicate torrent and is exactly what resume avoids.
+
+        return _DownloadResult(
+            reason=last_reason or f"{REASON_DOWNLOAD}: release previously failed",
+            attempts=attempts,
+        )
+
+    @staticmethod
+    def _source(release: Release) -> TorrentSource | None:
+        info_hash = release.info_hash
+        if release.magnet_url:
+            return TorrentSource.magnet(
+                release.magnet_url,
+                name=release.title,
+                info_hash=info_hash or info_hash_from_magnet(release.magnet_url),
+            )
+        if release.torrent_url:
+            return TorrentSource.torrent_url(
+                release.torrent_url, name=release.title, info_hash=info_hash
+            )
+        if info_hash:
+            return TorrentSource.magnet(
+                f"magnet:?xt=urn:btih:{info_hash}",
+                name=release.title,
+                info_hash=info_hash,
+            )
+        return None
+
+    def _save_path(
+        self, acquisition: Acquisition, identity: object
+    ) -> Path:
+        token = str(identity)
+        if isinstance(identity, Release):
+            token = (
+                identity.info_hash
+                or (identity.magnet_url and info_hash_from_magnet(identity.magnet_url))
+                or acquisition.id
+            )
+        token = getattr(identity, "info_hash", None) or token
+        safe = "".join(
+            character if character.isalnum() or character in "._-" else "_"
+            for character in str(token)
+        )
+        return self._download_root / (safe or acquisition.id)
+
+    def _persist_torrent(
+        self,
+        acquisition: Acquisition,
+        info_hash: str,
+        save_path: Path | None,
+        *,
+        state: str,
+        progress: float | None,
+        name: str | None,
+    ) -> None:
+        now = datetime.now(UTC).isoformat()
+        self.queue.record_torrent(
+            TorrentRecord(
+                info_hash=info_hash,
+                acquisition_id=acquisition.id,
+                save_path=str(save_path or self._download_root),
+                state=state,
+                progress=progress,
+                name=name,
+                added_at=now,
+                updated_at=now,
+            )
+        )
+
+    def _update_torrent(
+        self,
+        info_hash: str,
+        *,
+        state: str,
+        progress: float | None = None,
+        error: str | None = None,
+    ) -> None:
+        record = self.queue.torrent(info_hash)
+        if record is None:
+            return
+        self.queue.record_torrent(
+            replace(
+                record,
+                state=state,
+                progress=record.progress if progress is None else progress,
+                error=error,
+                updated_at=datetime.now(UTC).isoformat(),
+            )
+        )
+
+    def _status(self, info_hash: str) -> Any | None:
+        try:
+            return self.client.status(info_hash)
+        except Exception:  # noqa: BLE001 - status is advisory for resume
+            return None
+
+    @staticmethod
+    def _is_complete(outcome: Any) -> bool:
+        if outcome is None or isinstance(outcome, TorrentFailure):
+            return False
+        if isinstance(outcome, TorrentComplete):
+            return True
+        if getattr(outcome, "is_complete", False):
+            return True
+        return bool(
+            getattr(outcome, "content_path", None)
+            and not getattr(outcome, "reason", None)
+        )
+
+    @staticmethod
+    def _complete_from(outcome: Any, record: TorrentRecord) -> TorrentComplete:
+        if isinstance(outcome, TorrentComplete):
+            return outcome
+        content = getattr(outcome, "content_path", None) or record.save_path
+        save = getattr(outcome, "save_path", None) or record.save_path
+        name = getattr(outcome, "name", None) or record.name or "release"
+        files = tuple(getattr(outcome, "files", ()) or ())
+        return TorrentComplete(
+            info_hash=getattr(outcome, "info_hash", None) or record.info_hash,
+            content_path=Path(content),
+            save_path=Path(save),
+            name=name,
+            files=files,
+            status=getattr(outcome, "status", None),
+        )
+
+    @staticmethod
+    def _failure_reason(outcome: Any) -> str:
+        if isinstance(outcome, TorrentFailure):
+            detail = outcome.message or outcome.reason
+            return f"{REASON_DOWNLOAD}: {detail}"
+        reason = getattr(outcome, "reason", None)
+        message = getattr(outcome, "message", None)
+        detail = message or reason or type(outcome).__name__
+        return f"{REASON_DOWNLOAD}: {detail}"
+
+    def _record_download_failure(
+        self, acquisition: Acquisition, release: Release | None, reason: str
+    ) -> None:
+        if release is None:
+            return
+        self._record_candidate(acquisition, release, reason=reason)
+
+    # -- import ----------------------------------------------------------
+    def _import(
+        self,
+        item: AcquisitionPlan,
+        acquisition: Acquisition,
+        complete: TorrentComplete,
+        release: Release | None,
+        occurrences: list[WantedOccurrence],
+    ) -> _ImportOutcome:
+        self._state(acquisition.id, State.IMPORTING)
+        self._emit(
+            "importing",
+            acquisition=acquisition,
+            release=release,
+            path=str(complete.content_path),
+        )
+        try:
+            raw = self._call_importer(complete, occurrences)
+        except Exception as error:  # noqa: BLE001 - importer boundary
+            return _ImportOutcome(
+                remaining=tuple(occurrences),
+                reason=f"{REASON_IMPORT}: {type(error).__name__}: {error}",
+                hard=True,
+            )
+        result = self._as_import_result(raw, complete, occurrences)
+
+        by_key = {occurrence.key: occurrence for occurrence in occurrences}
+        imported: list[WantedOccurrence] = []
+        for entry in result.imported:
+            occurrence = by_key.get(entry.key)
+            if occurrence is None:
+                continue
+            self.queue.complete_occurrence(
+                occurrence.key, entry.path, satisfied_by=occurrence.key
+            )
+            imported.append(occurrence)
+            self._emit(
+                "done",
+                acquisition=acquisition,
+                occurrence=occurrence,
+                release=release,
+                path=entry.path,
+                quality=entry.quality,
+                indexer=release.indexer if release is not None else None,
+            )
+
+        imported_keys = {occurrence.key for occurrence in imported}
+        remaining = tuple(
+            occurrence
+            for occurrence in occurrences
+            if occurrence.key not in imported_keys
+        )
+        reason = result.reason
+        if not reason and remaining:
+            reason = f"{REASON_IMPORT}: track missing from downloaded release"
+        hard = bool(result.failed) and not imported
+        if result.failed and imported:
+            # Some tracks were written; the rest may still come from the next
+            # candidate, so this is a partial success, not a hard failure.
+            hard = False
+        if reason and result.failed:
+            hard = not imported
+
+        return _ImportOutcome(
+            imported=tuple(imported),
+            remaining=remaining,
+            reason=reason,
+            hard=hard,
+        )
+
+    def _call_importer(
+        self, complete: TorrentComplete, occurrences: list[WantedOccurrence]
+    ) -> Any:
+        importer = self.importer
+        function = getattr(importer, "import_torrent", None)
+        if function is None:
+            function = getattr(importer, "import_completed", None)
+        if function is None and callable(importer):
+            function = importer
+        if function is None:
+            raise TypeError("importer must expose import_torrent()")
+
+        try:
+            parameters = inspect.signature(function).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+
+        names = set(parameters)
+        if names and "complete" not in names and "torrent" not in names and (
+            "content_path" in names
+            or "files" in names
+            or "file_list" in names
+            or "torrent_files" in names
+        ):
+            # A ticket-12-style importer takes the completed path and file
+            # list rather than the qBittorrent value object.  Build its call
+            # from parameter names so both shapes work without duplicating
+            # any import logic here.
+            return function(**self._importer_kwargs(names, complete, occurrences))
+
+        kwargs = {"quality": self.quality, "allow_better": self.allow_better}
+        supported = self._supported_kwargs(function, kwargs)
+        try:
+            return function(complete, occurrences, **supported)
+        except TypeError:
+            # Be forgiving at the boundary: some test/future importers take
+            # the content path and file list positionally.
+            return function(
+                complete.content_path,
+                complete.files,
+                occurrences,
+                **supported,
+            )
+
+    def _importer_kwargs(
+        self,
+        names: set[str],
+        complete: TorrentComplete,
+        occurrences: list[WantedOccurrence],
+    ) -> dict[str, Any]:
+        values: dict[str, Any] = {
+            "complete": complete,
+            "torrent": complete,
+            "content_path": complete.content_path,
+            "path": complete.content_path,
+            "files": complete.files,
+            "file_list": complete.files,
+            "torrent_files": complete.files,
+            "occurrences": occurrences,
+            "wanted": occurrences,
+            "wanted_occurrences": occurrences,
+            "tracks": occurrences,
+            "quality": self.quality,
+            "ceiling": self.quality,
+            "allow_better": self.allow_better,
+            "options": {},
+        }
+        return {name: value for name, value in values.items() if name in names}
+
+    @staticmethod
+    def _as_import_result(
+        raw: Any,
+        complete: TorrentComplete,
+        occurrences: list[WantedOccurrence],
+    ) -> ImportResult:
+        if isinstance(raw, ImportResult):
+            return raw
+        if raw is None:
+            # A minimal importer that performs the work in place may return
+            # nothing.  Treat that as "all wanted occurrences were imported"
+            # rather than silently dropping them from the queue.
+            return ImportResult(
+                imported=tuple(
+                    ImportedTrack(occurrence.key, complete.content_path)
+                    for occurrence in occurrences
+                )
+            )
+        if isinstance(raw, Mapping):
+            imported = []
+            for key, value in raw.items():
+                path = value
+                quality = None
+                if isinstance(value, tuple):
+                    path = value[0]
+                    quality = value[1] if len(value) > 1 else None
+                imported.append(ImportedTrack(str(key), path, quality))
+            imported_keys = {item.key for item in imported}
+            missing = tuple(
+                occurrence.key
+                for occurrence in occurrences
+                if occurrence.key not in imported_keys
+            )
+            return ImportResult(imported=tuple(imported), missing=missing)
+
+        if isinstance(raw, (list, tuple)):
+            imported = []
+            for index, value in enumerate(raw):
+                if isinstance(value, ImportedTrack):
+                    imported.append(value)
+                elif isinstance(value, tuple) and len(value) >= 2:
+                    imported.append(ImportedTrack(str(value[0]), value[1], value[2] if len(value) > 2 else None))
+                elif isinstance(value, (str, Path)) and index < len(occurrences):
+                    imported.append(ImportedTrack(occurrences[index].key, value))
+            imported_keys = {item.key for item in imported}
+            missing = tuple(
+                occurrence.key
+                for occurrence in occurrences
+                if occurrence.key not in imported_keys
+            )
+            return ImportResult(imported=tuple(imported), missing=missing)
+
+        imported_raw = getattr(raw, "imported", ()) or ()
+        imported: list[ImportedTrack] = []
+        for entry in imported_raw:
+            if isinstance(entry, ImportedTrack):
+                imported.append(entry)
+            elif isinstance(entry, tuple) and len(entry) >= 2:
+                imported.append(
+                    ImportedTrack(
+                        str(entry[0]), entry[1], entry[2] if len(entry) > 2 else None
+                    )
+                )
+            else:
+                key = getattr(entry, "key", None) or getattr(entry, "occurrence_key", None)
+                path = getattr(entry, "path", None) or getattr(entry, "imported_path", None)
+                quality = getattr(entry, "quality", None)
+                if key is not None and path is not None:
+                    imported.append(ImportedTrack(str(key), path, quality))
+
+        missing_raw = getattr(raw, "missing", ()) or ()
+        missing = tuple(
+            value if isinstance(value, str) else getattr(value, "key", str(value))
+            for value in missing_raw
+        )
+        failed_raw = getattr(raw, "failed", ()) or ()
+        failed: list[tuple[str, str]] = []
+        for value in failed_raw:
+            if isinstance(value, tuple) and len(value) >= 2:
+                failed.append((str(value[0]), str(value[1])))
+            else:
+                key = getattr(value, "key", None) or getattr(value, "occurrence_key", None)
+                reason = getattr(value, "reason", str(value))
+                if key is not None:
+                    failed.append((str(key), str(reason)))
+        reason = getattr(raw, "reason", None)
+        if not imported:
+            imported_keys = set()
+        else:
+            imported_keys = {item.key for item in imported}
+        if not missing:
+            missing = tuple(
+                occurrence.key
+                for occurrence in occurrences
+                if occurrence.key not in imported_keys
+                and occurrence.key not in {key for key, _ in failed}
+            )
+        return ImportResult(
+            imported=tuple(imported),
+            missing=missing,
+            failed=tuple(failed),
+            reason=reason,
+        )
+
+    # -- finish ----------------------------------------------------------
+    def _finish_remaining(
+        self,
+        item: AcquisitionPlan,
+        acquisition: Acquisition,
+        remaining: Sequence[WantedOccurrence],
+        reason: str,
+        *,
+        hard: bool,
+    ) -> _PlanOutcome:
+        state = State.FAILED if hard else State.UNMATCHED
+        keys: list[str] = []
+        for occurrence in remaining:
+            if self.queue.occurrence(occurrence.key) is None:
+                continue
+            self.queue.set_occurrence_status(
+                occurrence.key, state, reason=reason
+            )
+            self._emit(
+                "failed" if hard else "unmatched",
+                acquisition=acquisition,
+                occurrence=occurrence,
+                reason=reason,
+            )
+            keys.append(occurrence.key)
+
+        if keys:
+            self.queue.set_acquisition_state(acquisition.id, state, reason=reason)
+        return _PlanOutcome(
+            unmatched=() if hard else tuple(keys),
+            failed=tuple(keys) if hard else (),
+            hard=hard,
+            state=state,
+            reason=reason,
+        )
+
+    # -- candidate persistence / helpers --------------------------------
+    def _candidate(
+        self, acquisition: Acquisition, release: Release
+    ) -> Candidate | None:
+        identity = release_identity(release)
+        for candidate in self.queue.candidates(acquisition.id):
+            if candidate.identity == identity:
+                return candidate
+        return None
+
+    def _candidate_attempts(
+        self, acquisition: Acquisition, release: Release
+    ) -> int:
+        candidate = self._candidate(acquisition, release)
+        return 0 if candidate is None else candidate.attempts
+
+    def _is_exhausted(self, acquisition: Acquisition, release: Release) -> bool:
+        candidate = self._candidate(acquisition, release)
+        return bool(
+            candidate is not None
+            and candidate.attempts >= self.max_attempts
+            and candidate.reason
+            and not candidate.selected
+        )
+
+    def _record_candidate(
+        self,
+        acquisition: Acquisition,
+        release: Release,
+        *,
+        reason: str | None = None,
+        selected: bool = False,
+    ) -> None:
+        previous = self._candidate(acquisition, release)
+        self.queue.add_candidate(
+            Candidate(
+                acquisition_id=acquisition.id,
+                release=release,
+                score=0.0 if previous is None else previous.score,
+                selected=selected,
+                reason=reason,
+                attempts=1 if reason is not None else 0,
+            )
+        )
+
+    def _preflight(self, release: Release) -> str | None:
+        size = release.size
+        if not size or size <= 0:
+            return None
+        free = self._free_bytes(self._download_root)
+        if free is None:
+            return None
+        if size > free:
+            return (
+                f"{REASON_NO_SPACE}: release needs {size} bytes,"
+                f" {free} bytes available"
+            )
+        return None
+
+    def _free_bytes(self, path: Path) -> int | None:
+        source = self._free_space
+        if callable(source):
+            try:
+                value = source(path)
+            except Exception:  # noqa: BLE001 - preflight must not crash
+                return None
+            return None if value is None else int(value)
+        if isinstance(source, int):
+            return source
+        probe = path
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            return shutil.disk_usage(probe).free
+        except OSError:
+            return None
+
+    def _selected_release(self, acquisition: Acquisition) -> Release | None:
+        selected = acquisition.selected
+        if selected is not None:
+            return selected
+        for candidate in self.queue.candidates(acquisition.id):
+            if candidate.selected:
+                return candidate.release
+        return None
+
+    def _cleanup(self, info_hash: str | None) -> None:
+        if not info_hash:
+            return
+        if self.keep_torrents:
+            self._update_torrent(info_hash, state="seeding", progress=1.0)
+            return
+        try:
+            self.client.remove(info_hash, delete_files=True)
+        except Exception:  # noqa: BLE001 - cleanup is best effort
+            log.warning("could not remove torrent %s after import", info_hash)
+        self._update_torrent(info_hash, state="removed", progress=1.0)
+
+    def _state(self, identifier: str, state: State, *, reason: str | None = None) -> None:
+        try:
+            self.queue.set_acquisition_state(identifier, state, reason=reason)
+        except KeyError:  # pragma: no cover - _ensure_rows guarantees the row
+            pass
+
+    def _emit(self, kind: str, **values: Any) -> None:
+        if self.progress is None:
+            return
+        event = ProgressEvent(kind=kind, **values)
+        try:
+            self.progress(event)
+        except TypeError:
+            # A callback written against an older TUI may expect an event
+            # name plus keyword data instead of one value object.
+            self.progress(kind, **values)
+
+    def _emit_downloading(
+        self,
+        acquisition: Acquisition,
+        info_hash: str,
+        release: Release | None,
+    ) -> None:
+        status = self._status(info_hash)
+        progress = getattr(status, "progress", None)
+        speed = getattr(status, "download_speed", None)
+        state = getattr(status, "state", None)
+        self._emit(
+            "downloading",
+            acquisition=acquisition,
+            release=release,
+            progress=None if progress is None else float(progress),
+            speed=None if speed is None else int(speed),
+            state=None if state is None else str(getattr(state, "value", state)),
+        )
+
+
+__all__ = [
+    "AcquisitionRunner",
+    "ImportResult",
+    "ImportedTrack",
+    "Importer",
+    "MAX_CONSECUTIVE_FAILURES",
+    "ProgressEvent",
+    "RunReport",
+]

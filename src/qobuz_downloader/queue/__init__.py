@@ -674,9 +674,10 @@ class SqliteQueue(Queue):
         ).fetchone()
         if existing is not None:
             self._db.execute(
-                "UPDATE acquisitions SET title = ?, artist = ?, album = ?,"
-                " year = ?, platform = ?, native_id = ? WHERE id = ?",
+                "UPDATE acquisitions SET kind = ?, title = ?, artist = ?,"
+                " album = ?, year = ?, platform = ?, native_id = ? WHERE id = ?",
                 (
+                    acquisition.kind,
                     acquisition.title,
                     acquisition.artist,
                     acquisition.album,
