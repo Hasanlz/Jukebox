@@ -1,6 +1,7 @@
 # 04 — Qobuz intake without a subscription
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/7
 Type: task
 Blocked by: 02
 

@@ -1,6 +1,7 @@
 # 02 — URL intake router and metadata contract
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/5
 Type: task
 Blocked by: 01
 

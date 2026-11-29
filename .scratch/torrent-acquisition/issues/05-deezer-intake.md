@@ -1,6 +1,7 @@
 # 05 — Deezer intake from public metadata
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/8
 Type: task
 Blocked by: 02
 

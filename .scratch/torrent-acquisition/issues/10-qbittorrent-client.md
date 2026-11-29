@@ -1,6 +1,7 @@
 # 10 — qBittorrent Web API client
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/13
 Type: task
 Blocked by: 01
 

@@ -1,6 +1,7 @@
 # 12 — Import, extraction and verification pipeline
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/15
 Type: task
 Blocked by: 01, 10
 

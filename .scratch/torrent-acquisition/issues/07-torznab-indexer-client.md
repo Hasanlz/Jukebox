@@ -1,6 +1,7 @@
 # 07 — Torznab indexer client (Prowlarr / Jackett)
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/10
 Type: task
 Blocked by: 01
 

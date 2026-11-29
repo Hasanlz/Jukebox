@@ -1,6 +1,7 @@
 # 16 — Offline end-to-end harness
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/19
 Type: task
 Blocked by: 07, 10, 13
 

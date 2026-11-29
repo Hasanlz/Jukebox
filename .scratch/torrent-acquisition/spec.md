@@ -367,3 +367,25 @@ streaming methods, device logins, Deezer decryption, and their dependencies.
 - **Import**: copying verified audio out of a completed torrent into the local
   library with naming, tags, and lyrics.
 - **Seed**: leaving a completed torrent in qBittorrent after import.
+
+## GitHub mirror
+
+The spec and every ticket are mirrored as GitHub issues:
+
+- Spec issue: https://github.com/Hasanlz/qobuz-downloader/issues/3
+- 01: https://github.com/Hasanlz/qobuz-downloader/issues/4
+- 02: https://github.com/Hasanlz/qobuz-downloader/issues/5
+- 03: https://github.com/Hasanlz/qobuz-downloader/issues/6
+- 04: https://github.com/Hasanlz/qobuz-downloader/issues/7
+- 05: https://github.com/Hasanlz/qobuz-downloader/issues/8
+- 06: https://github.com/Hasanlz/qobuz-downloader/issues/9
+- 07: https://github.com/Hasanlz/qobuz-downloader/issues/10
+- 08: https://github.com/Hasanlz/qobuz-downloader/issues/11
+- 09: https://github.com/Hasanlz/qobuz-downloader/issues/12
+- 10: https://github.com/Hasanlz/qobuz-downloader/issues/13
+- 11: https://github.com/Hasanlz/qobuz-downloader/issues/14
+- 12: https://github.com/Hasanlz/qobuz-downloader/issues/15
+- 13: https://github.com/Hasanlz/qobuz-downloader/issues/16
+- 14: https://github.com/Hasanlz/qobuz-downloader/issues/17
+- 15: https://github.com/Hasanlz/qobuz-downloader/issues/18
+- 16: https://github.com/Hasanlz/qobuz-downloader/issues/19

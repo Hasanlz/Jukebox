@@ -1,6 +1,7 @@
 # 06 — Tidal intake from public metadata
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/9
 Type: task
 Blocked by: 02
 

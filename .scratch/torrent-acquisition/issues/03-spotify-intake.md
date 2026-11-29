@@ -1,6 +1,7 @@
 # 03 — Spotify intake: track, album, artist, playlist
 
 Status: ready-for-agent
+GitHub: https://github.com/Hasanlz/qobuz-downloader/issues/6
 Type: task
 Blocked by: 02
 
