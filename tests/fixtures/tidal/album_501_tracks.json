@@ -1,0 +1,53 @@
+{
+  "items": [
+    {
+      "id": 1001,
+      "title": "In the Flesh?",
+      "duration": 215,
+      "trackNumber": 1,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7900001",
+      "artists": [{"id": 7804, "name": "Pink Floyd"}],
+      "album": {
+        "id": 501,
+        "title": "The Wall",
+        "cover": "11111111-aaaa-bbbb-cccc-222222222222"
+      }
+    },
+    {
+      "id": 1002,
+      "title": "The Thin Ice",
+      "duration": 147,
+      "trackNumber": 2,
+      "volumeNumber": 1,
+      "isrc": "GB1AA7900002",
+      "artists": [{"id": 7804, "name": "Pink Floyd"}],
+      "albumTitle": "The Wall"
+    },
+    {
+      "id": 1003,
+      "title": "Hey You",
+      "duration": 251,
+      "trackNumber": 1,
+      "volumeNumber": 2,
+      "isrc": "GB1AA7900003",
+      "artists": [{"id": 7804, "name": "Pink Floyd"}],
+      "album": {
+        "id": 501,
+        "title": "The Wall",
+        "cover": "11111111-aaaa-bbbb-cccc-222222222222"
+      }
+    },
+    {
+      "id": 1004,
+      "title": "Comfortably Numb",
+      "duration": 382,
+      "trackNumber": 2,
+      "volumeNumber": 2,
+      "isrc": "GB1AA7900004",
+      "artists": [{"id": 7804, "name": "Pink Floyd"}],
+      "albumTitle": "The Wall"
+    }
+  ],
+  "totalNumberOfItems": 4
+}

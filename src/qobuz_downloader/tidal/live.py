@@ -11,14 +11,19 @@ import httpx
 
 from qobuz_downloader.domain import Quality, Stream, Track, renumber
 from qobuz_downloader.match.live import _THRESHOLD, _score_track
+from qobuz_downloader.tidal._api import (
+    API_BASE,
+    PARTNER_TOKEN,
+    cover_url as _cover_url,
+)
 from qobuz_downloader.tidal._interface import Tidal
 
 log = logging.getLogger(__name__)
 
-_API = "https://api.tidal.com/v1/"
+_API = API_BASE
 _OAUTH = "https://auth.tidal.com/v1/oauth2"
 # public partner token from Tidal's embed player: search/metadata only
-_PARTNER_TOKEN = "TPIsV0A9lyiqKl9u"
+_PARTNER_TOKEN = PARTNER_TOKEN
 # public Fire TV client credentials (same pair tidal-wave and streamrip ship)
 _CLIENT_ID = "fX2JxdmntZWK0ixT"
 _CLIENT_SECRET = "1Nm5AfDAjxrgJFJbKNWLeAyKGVGmINuXPPLHVXAvxAg="
@@ -122,9 +127,7 @@ class LiveTidal(Tidal):
             response.raise_for_status()
             item = response.json()
             cover = (item.get("album") or {}).get("cover")
-            if not cover:
-                return None
-            return f"https://resources.tidal.com/images/{cover.replace('-', '/')}/orig.jpg"
+            return _cover_url(cover)
         except Exception:
             return None
 

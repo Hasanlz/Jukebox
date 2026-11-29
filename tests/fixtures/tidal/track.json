@@ -1,0 +1,20 @@
+{
+  "id": 233554206,
+  "title": "Night Crawling",
+  "duration": 189,
+  "trackNumber": 4,
+  "volumeNumber": 1,
+  "isrc": "USRC12003746",
+  "artists": [
+    {"id": 10567, "name": "Miley Cyrus", "type": "MAIN"}
+  ],
+  "album": {
+    "id": 180042924,
+    "title": "Plastic Hearts",
+    "cover": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    "releaseDate": "2020-11-27",
+    "numberOfTracks": 15,
+    "artist": {"id": 10567, "name": "Miley Cyrus"},
+    "artists": [{"id": 10567, "name": "Miley Cyrus"}]
+  }
+}

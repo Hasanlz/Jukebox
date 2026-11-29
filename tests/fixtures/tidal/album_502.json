@@ -1,0 +1,12 @@
+{
+  "id": 502,
+  "title": "Animals",
+  "type": "ALBUM",
+  "numberOfTracks": 3,
+  "numberOfVolumes": 1,
+  "numberOfItems": 3,
+  "releaseDate": "1977-01-23",
+  "cover": "33333333-aaaa-bbbb-cccc-444444444444",
+  "artist": {"id": 7804, "name": "Pink Floyd", "type": "MAIN"},
+  "artists": [{"id": 7804, "name": "Pink Floyd", "type": "MAIN"}]
+}
