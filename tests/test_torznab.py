@@ -582,3 +582,42 @@ def test_authenticated_url_reinserts_key_without_storing_it():
     assert SECRET not in release.torrent_url
     assert SECRET in client.authenticated_url(release.torrent_url)
     assert client.authenticated_url(None) is None
+
+
+CAPS = """<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <server version="1.0" />
+  <searching><search available="yes" supportedParams="q" /></searching>
+</caps>
+"""
+
+
+def test_caps_validates_the_endpoint_once():
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["params"] = request.url.params
+        return httpx.Response(200, text=CAPS)
+
+    make_client(handler).caps()
+
+    assert seen["params"]["t"] == "caps"
+    assert seen["params"]["apikey"] == SECRET
+
+
+def test_caps_reports_a_rejected_key():
+    client = make_client(lambda request: httpx.Response(401, text="nope"))
+
+    with pytest.raises(IndexerError, match="TORRENT_INDEXER_API_KEY"):
+        client.caps()
+
+
+def test_caps_reports_a_non_torznab_document():
+    client = make_client(
+        lambda request: httpx.Response(
+            200, text="<html><body>login page</body></html>"
+        )
+    )
+
+    with pytest.raises(IndexerError, match="capabilities"):
+        client.caps()

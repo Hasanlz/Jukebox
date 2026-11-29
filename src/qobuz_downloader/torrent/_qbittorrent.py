@@ -749,6 +749,16 @@ class QBittorrentClient:
         self._http.close()
         self._download_http.close()
 
+    def version(self) -> str:
+        """Return the qBittorrent application version, logging in if needed.
+
+        The CLI calls this once at startup: it proves the URL is reachable and
+        the credentials are accepted before any metadata URL is fetched.
+        """
+
+        response = self._request("GET", "/api/v2/app/version")
+        return response.text.strip()
+
     # -- protocol --------------------------------------------------------
     def add(
         self,

@@ -621,6 +621,11 @@ def test_login_reuses_the_cookie_across_requests(client, fake):
     assert fake.login_calls == 1
 
 
+def test_version_logs_in_and_returns_the_application_version(client, fake):
+    assert client.version() == "v5.0.0"
+    assert fake.login_calls == 1
+
+
 def test_expired_session_reauthenticates_and_retries(client, fake):
     handle = client.add(TorrentSource.magnet(
         "magnet:?xt=urn:btih:" + "b" * 40 + "&dn=Album"
