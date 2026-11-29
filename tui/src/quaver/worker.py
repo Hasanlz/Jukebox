@@ -199,7 +199,8 @@ class RunControls:
         with self._lock:
             if self._active_hash and acquisition is not None:
                 if acquisition.id != self._active_acquisition:
-                    self._resume_hash_locked(self._active_hash)
+                    if not self._should_pause_locked(self._active_hash):
+                        self._resume_hash_locked(self._active_hash)
                     self._active_hash = None
             self._active_acquisition = (
                 None if acquisition is None else acquisition.id
@@ -210,7 +211,8 @@ class RunControls:
     def set_torrent(self, info_hash: str | None) -> None:
         with self._lock:
             if self._active_hash and self._active_hash != info_hash:
-                self._resume_hash_locked(self._active_hash)
+                if not self._should_pause_locked(self._active_hash):
+                    self._resume_hash_locked(self._active_hash)
             self._active_hash = info_hash
 
     def release_active(self) -> None:

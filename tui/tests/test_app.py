@@ -331,6 +331,37 @@ def test_url_preview_shows_item_grouping_and_release_before_queueing(
     asyncio.run(scenario())
 
 
+def test_download_button_previews_before_queueing(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        indexer=FakeIndexer(release()),
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            url = main.query_one("#url", Input)
+            url.value = "https://www.deezer.com/album/101"
+            url.focus()
+            await pilot.click("#add")
+            table = main.query_one("#results", DataTable)
+            await wait_for(lambda: table.row_count >= 3)
+            assert main._queue_table.row_count == 0
+            # The same URL now has a preview, so Download queues that preview.
+            url.value = "https://www.deezer.com/album/101"
+            url.focus()
+            await pilot.click("#add")
+            await wait_for(lambda: main._queue_table.row_count == 3)
+            app.exit()
+
+    asyncio.run(scenario())
+
+
 def test_search_results_can_be_queued(tmp_path, monkeypatch):
     monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
     db = tmp_path / "q.sqlite3"
