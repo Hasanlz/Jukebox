@@ -8,7 +8,8 @@ the negative cases the ticket explicitly calls out.
 
 import pytest
 
-from qobuz_downloader.domain import Quality, Release
+from qobuz_downloader.domain import Album, Quality, Release
+from qobuz_downloader.torrent._match import choose
 from qobuz_downloader.torrent._release import (
     ParsedRelease,
     classify_quality,
@@ -941,3 +942,114 @@ def test_release_argument_is_accepted_and_used_when_title_is_empty():
 def test_parser_is_deterministic():
     title = "Artist - Album (2019) [FLAC 24/96] [Deluxe Edition]"
     assert parse(title) == parse(title)
+
+
+# ---------------------------------------------------------------------------
+# Issue #20: common title words are not non-music signals on their own
+# ---------------------------------------------------------------------------
+
+_AMBIGUOUS_TITLE_MUSIC = [
+    "Mastodon - Crack the Skye (2009) [FLAC 16-44]",
+    "INXS - Switch (2005) [FLAC 16-44]",
+    "Regina Spektor - Windows (2006) [FLAC 16-44]",
+    "Artist - Office (2020) [FLAC 24-96]",
+    "Artist - Serial (2019) [FLAC 16-44]",
+    "Artist - Empress (2018) [FLAC 16-44]",
+    "Artist - Avi (2015) [FLAC 16-44]",
+]
+
+
+@pytest.mark.parametrize("title", _AMBIGUOUS_TITLE_MUSIC)
+def test_ambiguous_title_words_do_not_mark_audio_release_as_not_music(title):
+    parsed = parse(title)
+    assert parsed.not_music is False, title
+    assert "not_music" not in parsed.warnings, title
+    assert parsed.quality is not None, title
+
+
+def test_ambiguous_title_word_does_not_block_selection():
+    title = "Mastodon - Crack the Skye (2009) [FLAC 16-44]"
+    parsed = parse_release(title)
+    release = Release(
+        title=title,
+        parsed=parsed.as_dict(),
+        quality=parsed.quality,
+        seeders=10,
+    )
+    acquisition = Album(
+        id="a",
+        title="Crack the Skye",
+        artist="Mastodon",
+        year=2009,
+        tracks_count=7,
+    )
+    selection = choose([release], acquisition, Quality.HIRES_192)
+    assert selection.selected
+    assert selection.reason is None
+
+
+def test_ambiguous_keyword_without_a_music_shape_is_still_not_music():
+    # The guard must not turn genuine episode/game scene names into music:
+    # these have no spaced separator and no audio signal.
+    for title in (
+        "Some.Game.v1.2.3-CODEX",
+        "Game.Name-EMPRESS",
+        "Movie.Name.2019.4K.AVI",
+    ):
+        assert parse(title).not_music is True, title
+
+
+# ---------------------------------------------------------------------------
+# Issue #21: a year inside an artist or album title is not release metadata
+# ---------------------------------------------------------------------------
+
+_YEAR_LIKE_TITLES = [
+    ("Taylor Swift - 1989 [FLAC 24-96]", "Taylor Swift", "1989", None),
+    ("Prince - 1999 [FLAC 16-44]", "Prince", "1999", None),
+    ("Artist - 1985 [FLAC 16-44]", "Artist", "1985", None),
+    ("The 1975 - Somebody Else [FLAC 16-44]", "The 1975", "Somebody Else", None),
+    (
+        "Taylor Swift - 1989 (Taylor's Version) [FLAC 24-96]",
+        "Taylor Swift",
+        "1989 (Taylor's Version)",
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize("title, artist, album, year", _YEAR_LIKE_TITLES)
+def test_year_like_artist_and_album_titles_survive_parsing(title, artist, album, year):
+    parsed = parse(title)
+    assert parsed.artist == artist, title
+    assert parsed.album == album, title
+    assert parsed.year == year, title
+
+
+def test_year_metadata_is_still_extracted_next_to_a_year_like_album():
+    parsed = parse("Artist - 1989 (1989) [FLAC 24/96]")
+    assert parsed.artist == "Artist"
+    assert parsed.album == "1989"
+    assert parsed.year == 1989
+
+
+# ---------------------------------------------------------------------------
+# Issue #25: a bare kHz must not survive an unbracketed depth/rate spec
+# ---------------------------------------------------------------------------
+
+_UNBRACKETED_SPEC_TITLES = [
+    ("Artist - Album (2020) FLAC 24bit-192kHz (WEB)", 24, 192.0),
+    ("Artist - Album (2020) FLAC 24bit/192kHz", 24, 192.0),
+    ("Artist - Album (2020) FLAC 24bit-192 kHz", 24, 192.0),
+    ("Artist - Album (2020) FLAC 16bit-44.1kHz", 16, 44.1),
+]
+
+
+@pytest.mark.parametrize("title, depth, rate", _UNBRACKETED_SPEC_TITLES)
+def test_unbracketed_depth_rate_does_not_leave_khz_in_album(title, depth, rate):
+    parsed = parse(title)
+    assert parsed.album == "Album", title
+    assert parsed.bit_depth == depth, title
+    assert parsed.sample_rate == rate, title
+
+
+
