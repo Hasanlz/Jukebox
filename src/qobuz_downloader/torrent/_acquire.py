@@ -823,8 +823,7 @@ class AcquisitionRunner:
             attempts=attempts,
         )
 
-    @staticmethod
-    def _source(release: Release) -> TorrentSource | None:
+    def _source(self, release: Release) -> TorrentSource | None:
         info_hash = release.info_hash
         if release.magnet_url:
             return TorrentSource.magnet(
@@ -832,9 +831,10 @@ class AcquisitionRunner:
                 name=release.title,
                 info_hash=info_hash or info_hash_from_magnet(release.magnet_url),
             )
-        if release.torrent_url:
+        torrent_url = self._authenticated(release.torrent_url)
+        if torrent_url:
             return TorrentSource.torrent_url(
-                release.torrent_url, name=release.title, info_hash=info_hash
+                torrent_url, name=release.title, info_hash=info_hash
             )
         if info_hash:
             return TorrentSource.magnet(
@@ -843,6 +843,17 @@ class AcquisitionRunner:
                 info_hash=info_hash,
             )
         return None
+
+    def _authenticated(self, url: str | None) -> str | None:
+        """Restore the indexer API key a release URL was redacted with.
+
+        Releases are persisted without the configured key, but Prowlarr's
+        download URL needs it.  Indexers expose ``authenticated_url`` for
+        exactly this hop; fakes and magnet-only indexers may not have it.
+        """
+
+        restore = getattr(self.indexer, "authenticated_url", None)
+        return restore(url) if callable(restore) else url
 
     def _save_path(
         self, acquisition: Acquisition, identity: object

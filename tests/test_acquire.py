@@ -272,6 +272,44 @@ def runner(
 # ---------------------------------------------------------------------------
 
 
+def test_redacted_torrent_url_is_reauthenticated_before_adding():
+    """Prowlarr download URLs need the indexer key qBittorrent cannot know.
+
+    Releases are persisted with ``apikey=[redacted]``; the runner must put the
+    key back on the URL it hands to the torrent client, otherwise the .torrent
+    fetch is answered with HTTP 401.
+    """
+
+    secret = "deadbeefcafe"
+    occurrences = album_occurrences(count=10)
+    queue = make_queue(occurrences)
+    release = replace(
+        album_release(tracks=10),
+        magnet_url=None,
+        torrent_url=(
+            "http://prowlarr:9696/1/download?apikey=[redacted]&link=abc"
+        ),
+    )
+
+    class RedactingIndexer(FakeIndexer):
+        def authenticated_url(self, url):
+            return None if url is None else url.replace("[redacted]", secret)
+
+    client = FakeClient()
+    runner(
+        indexer=RedactingIndexer(default=[release]),
+        client=client,
+        importer=FakeImporter([import_all(occurrences)]),
+        queue=queue,
+        quality=Quality.CD,
+    ).run()
+
+    assert len(client.added) == 1
+    source = client.added[0][0]
+    assert secret in str(source.value)
+    assert "[redacted]" not in str(source.value)
+
+
 def test_one_album_pack_satisfies_ten_tracks_and_is_downloaded_once():
     occurrences = album_occurrences(count=10)
     queue = make_queue(occurrences)
