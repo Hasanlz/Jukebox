@@ -535,6 +535,30 @@ CASES = [
         "Artist - Album - 2019 - GROUP",
         dict(artist="Artist", album="Album", year=2019, group="GROUP"),
     ),
+    # -- site/group decoration --------------------------------------------
+    (
+        "Artist - Album (2019) [FLAC] [GROUP]",
+        dict(
+            artist="Artist",
+            album="Album",
+            year=2019,
+            format="FLAC",
+            group="GROUP",
+        ),
+    ),
+    (
+        "Linkin Park - Papercuts (2024) [24Bit-96kHz] FLAC [PMEDIA] \u2b50\ufe0f",
+        dict(
+            artist="Linkin Park",
+            album="Papercuts",
+            year=2024,
+            format="FLAC",
+            bit_depth=24,
+            sample_rate=96.0,
+            group="PMEDIA",
+            quality=Quality.HIRES_96,
+        ),
+    ),
     (
         "Artist-Album-16-44-FLAC-2019",
         dict(

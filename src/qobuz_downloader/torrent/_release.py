@@ -130,6 +130,12 @@ _TRACK_COUNT_RE = re.compile(
 _YEAR_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _BRACKET_RE = re.compile(r"[\(\[\{]([^\(\)\[\]\{\}]*)[\)\]\}]")
 
+#: Pictographs sites append to release names ("[PMEDIA] ⭐️").  They are
+#: decoration, not part of the artist, album or title.
+_EMOJI_RE = re.compile(
+    "[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]"
+)
+
 _EDITION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Deluxe", re.compile(r"(?<![A-Za-z0-9])deluxe(?![A-Za-z0-9])", re.IGNORECASE)),
     ("Expanded", re.compile(r"(?<![A-Za-z0-9])expanded(?![A-Za-z0-9])", re.IGNORECASE)),
@@ -685,7 +691,11 @@ def _extract_group(raw: str) -> str | None:
     """Return the scene group after a year, when one is unambiguous."""
     last: re.Match[str] | None = None
     for match in re.finditer(
-        r"(?<!\d)(?:19\d{2}|20\d{2})(?P<after>[-._\s].*)$", raw
+        # The year is often parenthesised: "Album (2024) [FLAC] [GROUP]".
+        # Let a closing bracket sit between the year and the group tokens so
+        # the trailing scene group is still found and stripped.
+        r"(?<!\d)(?:19\d{2}|20\d{2})(?:[\)\]\}])?(?P<after>[-._\s].*)$",
+        raw,
     ):
         last = match
     if last is None:
@@ -774,6 +784,11 @@ def _split_artist_album(
 
     cleaned = _strip_info_tokens(core, year=year, remove_year=False)
     if group:
+        # Remove the group together with the brackets that only held it:
+        # "(2024) [FLAC] [GROUP]" must not become "Album [ ]".
+        cleaned = re.sub(
+            r"[\(\[]\s*" + re.escape(group) + r"\s*[\)\]]", " ", cleaned
+        )
         cleaned = re.sub(
             rf"(?<![A-Za-z0-9]){re.escape(group)}(?![A-Za-z0-9])", " ", cleaned
         )
@@ -944,6 +959,10 @@ def _clean_piece(text: str | None) -> str | None:
     if text is None:
         return None
     cleaned = re.sub(r"\s+", " ", text).strip()
+    # Decoration left behind by a scene group tag ("Album [GROUP] ⭐️") is
+    # never part of the name.  Emoji carry no matching signal either.
+    cleaned = re.sub(r"[\(\[\{]\s*[\)\]\}]", " ", cleaned)
+    cleaned = _EMOJI_RE.sub(" ", cleaned)
     # Keep balanced groups intact: "1989 (Taylor's Version)" is an album
     # title, not stray punctuation.  Only unmatched brackets are erased.
     if not _brackets_balanced(cleaned):
