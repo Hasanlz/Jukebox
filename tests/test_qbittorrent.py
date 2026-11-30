@@ -116,6 +116,8 @@ class FakeQBittorrent:
         self.url_torrents: dict[str, tuple[str, str]] = {}
         self.default_save_path = "/downloads"
         self.torrent_payload: bytes | None = None
+        self.magnet_redirect: str | None = None
+        self.add_ack_json: dict[str, object] | None = None
         self.indexer_key = INDEXER_KEY
         self.login_calls = 0
         self.banned = False
@@ -326,6 +328,9 @@ class FakeQBittorrent:
         if path.startswith("/private/") and query.get("apikey") != self.indexer_key:
             self._send(handler, 401, "Unauthorized")
             return
+        if self.magnet_redirect is not None:
+            self._send(handler, 302, "", headers={"Location": self.magnet_redirect})
+            return
         if self.torrent_payload is None:
             self._send(handler, 404, "Not Found")
             return
@@ -468,7 +473,7 @@ class FakeQBittorrent:
                 category=category,
                 state=state,
             )
-            self._send(handler, 200, "Ok.")
+            self._ack_add(handler)
             return
 
         urls = fields.get("urls", "")
@@ -501,6 +506,12 @@ class FakeQBittorrent:
             category=category,
             state=state,
         )
+        self._ack_add(handler)
+
+    def _ack_add(self, handler: BaseHTTPRequestHandler) -> None:
+        if self.add_ack_json is not None:
+            self._send_json(handler, self.add_ack_json)
+            return
         self._send(handler, 200, "Ok.")
 
     @staticmethod
@@ -905,6 +916,40 @@ def test_add_rejects_a_deeply_nested_torrent_file_without_recursing(fake):
     assert not fake.uploaded_torrents
 
 
+def test_add_accepts_the_qbittorrent_5_json_acknowledgement(fake):
+    data = torrent_bytes("Modern Album")
+    expected = torrent_hash(data)
+    fake.add_ack_json = {
+        "added_torrent_ids": [expected],
+        "success_count": 1,
+        "failure_count": 0,
+        "pending_count": 0,
+    }
+    instance = QBittorrentClient(config(fake))
+    try:
+        handle = instance.add(TorrentSource.torrent_file(data))
+    finally:
+        instance.close()
+
+    assert handle.info_hash == expected
+
+
+def test_add_rejects_a_json_acknowledgement_with_failures(fake):
+    data = torrent_bytes("Modern Album")
+    fake.add_ack_json = {
+        "added_torrent_ids": [],
+        "success_count": 0,
+        "failure_count": 1,
+        "pending_count": 0,
+    }
+    instance = QBittorrentClient(config(fake))
+    try:
+        with pytest.raises(QBittorrentError):
+            instance.add(TorrentSource.torrent_file(data))
+    finally:
+        instance.close()
+
+
 def test_private_torrent_url_is_fetched_without_the_qbittorrent_cookie(fake):
     data = torrent_bytes("Private Album")
     expected = torrent_hash(data)
@@ -923,6 +968,26 @@ def test_private_torrent_url_is_fetched_without_the_qbittorrent_cookie(fake):
     assert download["path"] == "/private/private.torrent"
     assert "Cookie" not in download["headers"]
     assert "Authorization" not in download["headers"]
+
+
+def test_private_torrent_url_redirecting_to_a_magnet_adds_the_magnet(fake):
+    # Prowlarr answers a magnet-only release with a redirect to magnet:.
+    # httpx cannot follow that itself, so the client must resolve it and hand
+    # the magnet to qBittorrent instead of failing with UnsupportedProtocol.
+    magnet_hash = "3" * 40
+    magnet = f"magnet:?xt=urn:btih:{magnet_hash}&dn=Knaben+Release"
+    fake.magnet_redirect = magnet
+    url = f"{fake.url}/private/knaben.torrent?apikey={INDEXER_KEY}"
+    instance = QBittorrentClient(config(fake))
+    try:
+        handle = instance.add(TorrentSource.torrent_url(url, name="Knaben Release"))
+    finally:
+        instance.close()
+
+    assert handle.info_hash == magnet_hash
+    assert fake.add_requests[-1]["fields"]["urls"] == magnet
+    assert not fake.uploaded_torrents
+    assert "Cookie" not in fake.download_requests[-1]["headers"]
 
 
 def test_private_torrent_download_error_redacts_the_indexer_key(fake):

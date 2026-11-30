@@ -31,13 +31,15 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, Self, runtime_checkable
-from urllib.parse import parse_qsl, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 
 import httpx
 
 log = logging.getLogger(__name__)
 
 LOGIN_PATH = "/api/v2/auth/login"
+#: Hop limit when resolving an indexer download URL to bytes or a magnet.
+_MAX_TORRENT_REDIRECTS = 5
 _INFO_HASH_HEX_LENGTH = 40
 _INFO_HASH_BASE32_LENGTH = 32
 # A real .torrent nests only a handful of levels (dict -> list -> dict).  A
@@ -361,6 +363,15 @@ class TorrentSource:
             f" name={self.name!r}, info_hash={self.info_hash!r},"
             f" download={self.download!r})"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _TorrentPayload:
+    """What an indexer download URL resolved to: a file or a magnet."""
+
+    data: bytes | None = None
+    magnet: str | None = None
+    info_hash: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -810,17 +821,32 @@ class QBittorrentClient:
             if download is None:
                 download = _looks_private(source.value)
             if download:
-                data = self._download_torrent(source.value)
-                info_hash = info_hash or info_hash_from_torrent(data)
-                name = name or _torrent_name(data)
-                self._add_request(
-                    torrent=(_torrent_filename(name), data),
-                    save_path=save,
-                    category=chosen_category,
-                    paused=paused,
-                    sequential_download=sequential_download,
-                    first_last_piece_prio=first_last_piece_prio,
-                )
+                payload = self._download_torrent(source.value)
+                if payload.magnet:
+                    # Prowlarr answers a magnet-only release (Knaben and other
+                    # meta-search indexers) with a redirect to ``magnet:``.
+                    # That is a usable source, not a failed download.
+                    info_hash = info_hash or payload.info_hash
+                    self._add_request(
+                        urls=payload.magnet,
+                        save_path=save,
+                        category=chosen_category,
+                        paused=paused,
+                        sequential_download=sequential_download,
+                        first_last_piece_prio=first_last_piece_prio,
+                    )
+                else:
+                    data = payload.data or b""
+                    info_hash = info_hash or info_hash_from_torrent(data)
+                    name = name or _torrent_name(data)
+                    self._add_request(
+                        torrent=(_torrent_filename(name), data),
+                        save_path=save,
+                        category=chosen_category,
+                        paused=paused,
+                        sequential_download=sequential_download,
+                        first_last_piece_prio=first_last_piece_prio,
+                    )
             else:
                 self._add_request(
                     urls=source.value,
@@ -1152,9 +1178,26 @@ class QBittorrentClient:
         response = self._request(
             "POST", "/api/v2/torrents/add", data=form, files=files
         )
+        # qBittorrent 4.x answers a plain "Ok."; 5.x answers JSON such as
+        # {"added_torrent_ids": [...], "success_count": 1, "failure_count": 0}.
+        # Treating that JSON as a rejection made a successful add look failed,
+        # and the retry then hit 409 "already in the session".
         body = response.text.strip()
         if body and body.lower() not in {"ok.", "ok"}:
-            raise QBittorrentError("qBittorrent rejected the add-torrent request")
+            try:
+                answer = response.json()
+            except ValueError:
+                answer = None
+            if not isinstance(answer, dict):
+                raise QBittorrentError(
+                    "qBittorrent rejected the add-torrent request"
+                )
+            if _int(answer.get("failure_count")) or not (
+                _int(answer.get("success_count")) or answer.get("added_torrent_ids")
+            ):
+                raise QBittorrentError(
+                    "qBittorrent rejected the add-torrent request"
+                )
         return response
 
     def _ensure_category(self, category: str, save_path: str | None) -> None:
@@ -1191,25 +1234,54 @@ class QBittorrentClient:
                 )
         self._known_categories.add(category)
 
-    def _download_torrent(self, url: str) -> bytes:
-        try:
-            response = self._download_http.get(url)
-        except httpx.HTTPError as error:
-            raise QBittorrentError(
-                "could not download the .torrent payload:"
-                f" {type(error).__name__}"
-            ) from None
-        if response.status_code >= 400:
-            raise QBittorrentError(
-                "could not download the .torrent payload:"
-                f" HTTP {response.status_code}"
-            )
-        data = response.content
-        if not data:
-            raise QBittorrentError("the .torrent download was empty")
-        if not data.startswith(b"d"):
-            raise QBittorrentError("the .torrent download is not bencoded")
-        return data
+    def _download_torrent(self, url: str) -> _TorrentPayload:
+        """Fetch a release URL, following redirects to either bytes or magnet.
+
+        Prowlarr serves its own ``/download`` endpoint even for releases that
+        only carry a magnet.  For those it answers with a redirect to a
+        ``magnet:`` URI, which httpx cannot follow (unsupported protocol), so
+        redirects are walked by hand and a magnet is returned as a source.
+        """
+
+        current = url
+        for _ in range(_MAX_TORRENT_REDIRECTS):
+            try:
+                response = self._download_http.get(
+                    current, follow_redirects=False
+                )
+            except httpx.HTTPError as error:
+                raise QBittorrentError(
+                    "could not download the .torrent payload:"
+                    f" {type(error).__name__}"
+                ) from None
+            if response.is_redirect:
+                location = response.headers.get("location", "")
+                if location.lower().startswith("magnet:"):
+                    return _TorrentPayload(
+                        magnet=location,
+                        info_hash=info_hash_from_magnet(location),
+                    )
+                if not location:
+                    raise QBittorrentError(
+                        "could not download the .torrent payload:"
+                        " redirect without a Location header"
+                    )
+                current = urljoin(current, location)
+                continue
+            if response.status_code >= 400:
+                raise QBittorrentError(
+                    "could not download the .torrent payload:"
+                    f" HTTP {response.status_code}"
+                )
+            data = response.content
+            if not data:
+                raise QBittorrentError("the .torrent download was empty")
+            if not data.startswith(b"d"):
+                raise QBittorrentError("the .torrent download is not bencoded")
+            return _TorrentPayload(data=data)
+        raise QBittorrentError(
+            "could not download the .torrent payload: too many redirects"
+        )
 
     def _resolve_added(
         self, name: str | None, started_at: int
