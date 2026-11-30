@@ -1,0 +1,153 @@
+"""Album enrichment from Deezer's public search.
+
+Tracks that arrive without album metadata (Spotify playlist entries, artist
+expansions) can only match single-track releases.  The enrichment fills the
+missing fields when the search is unambiguous, and must never break intake,
+overwrite platform metadata or retry a dead endpoint per track.
+"""
+
+import httpx
+import pytest
+
+from qobuz_downloader.deezer._search import enrich_occurrences
+from qobuz_downloader.domain import Track
+from qobuz_downloader.queue._model import WantedOccurrence
+
+
+def track(title="In the End", artist="Linkin Park", album=None, duration=216):
+    return Track(
+        id="t1",
+        title=title,
+        artist=artist,
+        album=album,
+        duration_seconds=duration,
+        platform="spotify",
+        native_id="t1",
+    )
+
+
+def occurrence(**kwargs):
+    return WantedOccurrence.direct(track(**kwargs))
+
+
+def row(title, artist, album, duration=216, release_date=None):
+    return {
+        "title": title,
+        "duration": duration,
+        "artist": {"name": artist},
+        "album": {"title": album, "release_date": release_date},
+    }
+
+
+def client_for(payload, *, calls=None):
+    def handler(request):
+        if calls is not None:
+            calls.append(request.url)
+        return httpx.Response(200, json=payload)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_missing_album_is_filled_from_the_album_pack():
+    client = client_for(
+        {
+            "data": [
+                row("In the End", "Linkin Park", "Hybrid Theory", release_date="2000-10-24"),
+            ]
+        }
+    )
+    result = enrich_occurrences([occurrence()], client=client)
+
+    assert result[0].track.album == "Hybrid Theory"
+    assert result[0].track.album_artist == "Linkin Park"
+    assert result[0].track.year == 2000
+    # The occurrence identity must not move: only the track gained fields.
+    assert result[0].key == occurrence().key
+
+
+def test_existing_album_is_never_overwritten_and_is_not_looked_up():
+    calls = []
+    client = client_for({"data": []}, calls=calls)
+    original = occurrence(album="Meteora")
+
+    result = enrich_occurrences([original], client=client)
+
+    assert result[0] is original
+    assert calls == []
+
+
+def test_a_cover_or_karaoke_album_is_rejected():
+    client = client_for(
+        {
+            "data": [
+                row(
+                    "In the End",
+                    "Linkin Park",
+                    "Karaoke Hits Vol. 3",
+                ),
+            ]
+        }
+    )
+    result = enrich_occurrences([occurrence()], client=client)
+    assert result[0].track.album is None
+
+
+def test_a_different_song_by_the_artist_is_rejected():
+    client = client_for(
+        {
+            "data": [
+                row("Numb", "Linkin Park", "Meteora"),
+            ]
+        }
+    )
+    result = enrich_occurrences([occurrence()], client=client)
+    assert result[0].track.album is None
+
+
+def test_a_dead_endpoint_is_tried_once_and_intake_continues():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        raise httpx.ConnectError("no route", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    tracks = [occurrence(), WantedOccurrence.direct(track(title="Numb"))]
+
+    result = enrich_occurrences(tracks, client=client)
+
+    assert [item.track.album for item in result] == [None, None]
+    assert len(calls) == 1
+
+
+def test_answers_are_cached_per_artist_and_title():
+    calls = []
+    client = client_for(
+        {"data": [row("In the End", "Linkin Park", "Hybrid Theory")]},
+        calls=calls,
+    )
+    first = occurrence()
+    second = occurrence()
+
+    result = enrich_occurrences([first, second], client=client)
+
+    assert result[0].track.album == "Hybrid Theory"
+    assert result[1].track.album == "Hybrid Theory"
+    assert len(calls) == 1
+
+
+def test_the_search_asks_for_the_artist_and_track_by_name():
+    seen = []
+
+    def handler(request):
+        seen.append(request.url)
+        return httpx.Response(200, json={"data": []})
+
+    enrich_occurrences(
+        [occurrence()],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    query = seen[0].params["q"]
+    assert 'artist:"Linkin Park"' in query
+    assert 'track:"In the End"' in query

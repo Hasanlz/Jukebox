@@ -20,7 +20,9 @@ lyrics.
 - A **Torznab endpoint** from **Prowlarr** or **Jackett**, with its API key
 - Optional: Spotify client credentials (`SPOTIFY_CLIENT_ID` /
   `SPOTIFY_CLIENT_SECRET`) for full track objects and artist discographies;
-  the public embed path works without them
+  the public embed path works without them.  Playlist entries that arrive
+  without an album are filled from Deezer's public search so album packs stay
+  pickable; pass `--no-enrich` to keep the raw metadata
 - Optional, for `.rar`/`.7z` releases: the `archives` extra and a system
   extraction tool (see [Archives](#archives))
 
@@ -127,6 +129,7 @@ music-downloader --dir ~/Music
 | `--keep-torrents` | off | Leave completed torrents seeding after import; default removes them with their data |
 | `--dry-run` | off | Resolve metadata, search, and print the selected release and every rejection reason. Adds no torrent, writes no file, needs no qBittorrent |
 | `--no-lyrics` | off | Do not save `.lrc` lyric files |
+| `--no-enrich` | off | Do not fill album metadata missing from a playlist with Deezer's public search |
 | `--verbose` | off | Print rejected candidates and debug logging to stderr |
 
 Service overrides: `--indexer-url`, `--indexer-api-key`,

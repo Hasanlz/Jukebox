@@ -33,6 +33,7 @@ from typing import Any
 
 from qobuz_downloader.domain import Quality, Release, Track
 from qobuz_downloader.deezer._metadata import DeezerMetadata
+from qobuz_downloader.deezer._search import enrich_occurrences
 from qobuz_downloader.intake import (
     IntakeItem,
     IntakeResult,
@@ -543,11 +544,15 @@ def _enqueue(
     queue: SqliteQueue,
     result: IntakeResult,
     reporter: Reporter,
+    *,
+    enrich: bool = True,
 ) -> list[WantedOccurrence]:
     occurrences: list[WantedOccurrence] = []
     per_item: list[tuple[IntakeItem, list[WantedOccurrence]]] = []
     for item in result.items:
         item_occurrences = occurrences_for(item)
+        if enrich:
+            item_occurrences = enrich_occurrences(item_occurrences)
         if item_occurrences:
             per_item.append((item, item_occurrences))
             occurrences.extend(item_occurrences)
@@ -793,6 +798,14 @@ def _parser() -> argparse.ArgumentParser:
         help="do not save .lrc lyric files alongside tracks",
     )
     parser.add_argument(
+        "--no-enrich",
+        action="store_true",
+        help=(
+            "do not fill album metadata missing from a playlist with the"
+            " public Deezer search (album packs become unpickable)"
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="print rejected candidates and debug logging to stderr",
@@ -938,7 +951,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.dry_run:
             occurrences: list[WantedOccurrence] = []
             for item in result.items:
-                occurrences.extend(occurrences_for(item))
+                item_occurrences = occurrences_for(item)
+                if not args.no_enrich:
+                    item_occurrences = enrich_occurrences(item_occurrences)
+                occurrences.extend(item_occurrences)
             plans = plan(occurrences, args.limit, include_complete=True)
             code = _dry_run(
                 plans,
@@ -954,7 +970,7 @@ def main(argv: list[str] | None = None) -> int:
         queue = SqliteQueue(db_path)
 
         if args.urls:
-            _enqueue(queue, result, reporter)
+            _enqueue(queue, result, reporter, enrich=not args.no_enrich)
 
         plans = plan(queue.occurrences(), args.limit, include_complete=True)
         work = [item for item in plans if item.occurrences]
