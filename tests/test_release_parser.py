@@ -560,6 +560,28 @@ CASES = [
         ),
     ),
     (
+        "Artist - Album (2019) [FLAC] vtwin88cube",
+        dict(artist="Artist", album="Album", year=2019, format="FLAC", group="vtwin88cube"),
+    ),
+    (
+        "Artist - Album (2000) [2012 REMASTERED 24-48] FLAC 88",
+        dict(
+            artist="Artist",
+            album="Album",
+            year=2000,
+            format="FLAC",
+            bit_depth=24,
+            sample_rate=48.0,
+            group="88",
+            editions=("Remastered",),
+            quality=Quality.HIRES_96,
+        ),
+    ),
+    (
+        "1989 (Taylor's Version) [FLAC]",
+        dict(artist=None, album="1989 (Taylor's Version)", group=None),
+    ),
+    (
         "Artist-Album-16-44-FLAC-2019",
         dict(
             artist="Artist",

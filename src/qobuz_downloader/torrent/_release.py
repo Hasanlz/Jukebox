@@ -202,6 +202,7 @@ _INFO_FILLER_RE = re.compile(
     r"resolution|digital|download|rip|proper|repack|retail|scene|bit|bits|"
     r"khz|hz|kbps|kbit|of|and|the|original|motion|picture|soundtrack|ost|"
     r"bonus|track|tracks|disc|disk|cd|vol|volume|deluxe|expanded|remaster|"
+    r"log|cue|scans|checksums?|"
     r"remastered|anniversary|mono|stereo|live|bootleg|demo|instrumental|"
     r"karaoke|score|reissue|special|limited|collector'?s?)(?![A-Za-z0-9])",
     re.IGNORECASE,
@@ -700,9 +701,8 @@ def _extract_group(raw: str) -> str | None:
         last = match
     if last is None:
         return None
-    for token in reversed(
-        re.findall(r"[A-Za-z][A-Za-z0-9]*", last.group("after"))
-    ):
+    after = last.group("after")
+    for token in reversed(re.findall(r"[A-Za-z][A-Za-z0-9]*", after)):
         if (
             2 <= len(token) <= 20
             and token.isupper()
@@ -711,7 +711,27 @@ def _extract_group(raw: str) -> str | None:
             and not _is_technical_token(token)
         ):
             return token
-    return None
+    # Site/uploader tags after the year are not always uppercase:
+    # "[FLAC] vtwin88cube", "[FLAC 24-96]-Sc4r3cr0w", "[FLAC] 88".  Once
+    # brackets, technical tokens and punctuation are gone, a single leftover
+    # word is that tag; an edition word ("Remastered") is not.
+    leftover = _BRACKET_RE.sub(" ", after)
+    leftover = _YEAR_RE.sub(" ", leftover)
+    leftover = _strip_info_tokens(leftover)
+    leftover = _INFO_FILLER_RE.sub(" ", leftover)
+    words = [
+        word.strip(" -–—_.:,")
+        for word in leftover.split()
+        if re.search(r"[A-Za-z0-9]", word)
+    ]
+    if len(words) != 1:
+        return None
+    tag = words[0]
+    if not (2 <= len(tag) <= 24):
+        return None
+    if tag.casefold() in _EDITIONS_CASEFOLD or _INFO_FILLER_RE.fullmatch(tag):
+        return None
+    return tag
 
 
 def _is_not_music(raw: str, categories: tuple[str, ...]) -> bool:
