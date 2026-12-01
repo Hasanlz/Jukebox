@@ -130,6 +130,13 @@ _TRACK_COUNT_RE = re.compile(
 _YEAR_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
 _BRACKET_RE = re.compile(r"[\(\[\{]([^\(\)\[\]\{\}]*)[\)\]\}]")
 
+#: "FLAC Album" / "Mp3 320kbps Album" put the release type after the format.
+#: Only that shape is stripped, so "The White Album" keeps its title.
+_RELEASE_TYPE_ALBUM = re.compile(
+    r"(?i)(?:\b(?:flac|alac|m4a|wav|ape|mp3|ogg|aac|opus|wma|dsd)\b"
+    r"|\b\d{2,3}\s*(?:kbps|kbit)\b)\s+albums?\b"
+)
+
 #: Pictographs sites append to release names ("[PMEDIA] ⭐️").  They are
 #: decoration, not part of the artist, album or title.
 _EMOJI_RE = re.compile(
@@ -202,7 +209,7 @@ _INFO_FILLER_RE = re.compile(
     r"resolution|digital|download|rip|proper|repack|retail|scene|bit|bits|"
     r"khz|hz|kbps|kbit|of|and|the|original|motion|picture|soundtrack|ost|"
     r"bonus|track|tracks|disc|disk|cd|vol|volume|deluxe|expanded|remaster|"
-    r"log|cue|scans|checksums?|"
+    r"log|cue|scans|checksums?|album|albums|"
     r"remastered|anniversary|mono|stereo|live|bootleg|demo|instrumental|"
     r"karaoke|score|reissue|special|limited|collector'?s?)(?![A-Za-z0-9])",
     re.IGNORECASE,
@@ -797,6 +804,8 @@ def _split_artist_album(
     if not core:
         return None, None
 
+    release_type = bool(_RELEASE_TYPE_ALBUM.search(core))
+
     if _looks_scene(core):
         scene = _parse_scene(core)
         if scene is not None:
@@ -820,15 +829,20 @@ def _split_artist_album(
     separator = _MUSIC_SEPARATOR_RE.search(cleaned)
     if separator:
         artist = _clean_piece(cleaned[: separator.start()])
-        album = _clean_piece(cleaned[separator.end() :])
         album = _clean_piece(
-            _strip_info_tokens(album, year=year, remove_year=True)
+            _strip_info_tokens(cleaned[separator.end() :], year=year, remove_year=True)
         )
+        if release_type:
+            album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
         return artist, album
 
     # No reliable performer separator: keep the whole string as the album
     # rather than inventing an artist.
-    album = _clean_piece(_strip_info_tokens(cleaned, year=year, remove_year=True))
+    album = _clean_piece(
+        _strip_info_tokens(cleaned, year=year, remove_year=True)
+    )
+    if release_type:
+        album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
     return None, album
 
 

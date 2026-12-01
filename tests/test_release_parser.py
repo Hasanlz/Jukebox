@@ -578,6 +578,20 @@ CASES = [
         ),
     ),
     (
+        "Miley Cyrus - Plastic Hearts (2020) FLAC Album [PMEDIA] \u2b50\ufe0f",
+        dict(
+            artist="Miley Cyrus",
+            album="Plastic Hearts",
+            year=2020,
+            format="FLAC",
+            group="PMEDIA",
+        ),
+    ),
+    (
+        "The Beatles - The White Album (1968) [FLAC]",
+        dict(artist="The Beatles", album="The White Album", year=1968, format="FLAC"),
+    ),
+    (
         "1989 (Taylor's Version) [FLAC]",
         dict(artist=None, album="1989 (Taylor's Version)", group=None),
     ),
