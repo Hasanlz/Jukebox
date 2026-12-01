@@ -666,6 +666,21 @@ def test_selection_is_deterministic_for_identical_candidate_sets():
 # ---------------------------------------------------------------------------
 
 
+def test_album_pack_credited_to_the_lead_performer_matches_a_joint_credit():
+    wanted = track(
+        title="Night Crawling (feat. Billy Idol)",
+        artist="Miley Cyrus, Billy Idol",
+        album_name="Plastic Hearts",
+        year=2020,
+    )
+    pack = make_release("Miley Cyrus - Plastic Hearts (2020) [FLAC 16/44.1]")
+
+    selection = choose([pack], wanted, Quality.HIRES_192)
+
+    assert selection.selected
+    assert selection.selected[0].release is pack
+
+
 def test_album_queries_include_cleaned_and_year_variants():
     acquisition = album(
         title=f"{ALBUM} (Remastered)", year=YEAR, tracks_count=10

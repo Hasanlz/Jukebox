@@ -277,7 +277,9 @@ def score_album(release: Release, acquisition: Album | Any) -> float:
         return 0.0
 
     title = similarity(wanted_album, release_album)
-    artist = similarity(_acquisition_artist(acquisition), parsed.get("artist"))
+    artist = _credit_similarity(
+        _acquisition_artist(acquisition), parsed.get("artist")
+    )
 
     is_va_release = bool(parsed.get("various_artists")) or _is_va(
         parsed.get("artist")
@@ -328,7 +330,7 @@ def score_track(release: Release, wanted: Track | Any) -> float:
     if title < TRACK_TITLE_FLOOR:
         return 0.0
 
-    artist = similarity(_performer(wanted), parsed.get("artist"))
+    artist = _credit_similarity(_performer(wanted), parsed.get("artist"))
     duration = duration_score(_duration(wanted), _parsed_duration(parsed))
 
     compilation_credit = bool(parsed.get("various_artists")) and title >= 0.9
@@ -803,6 +805,27 @@ def _album_title_agrees(
     if len(wanted_tokens) != len(release_tokens):
         return False
     return similarity(wanted, release) >= ALBUM_TITLE_FLOOR
+
+
+def _credit_similarity(credit: str | None, name: Any) -> float:
+    """Similarity of a (possibly joint) credit to a release's artist name.
+
+    A track can be credited "Miley Cyrus, Billy Idol" while the pack is
+    credited to the lead performer alone.  Comparing the joint string directly
+    scores 0.67, under the artist floor, and halves the album score.  The lead
+    performer therefore competes with the full credit and the better wins.
+    """
+
+    if not credit:
+        return 0.0
+    got = None if name is None else str(name)
+    if not got:
+        return 0.0
+    best = similarity(credit, got)
+    lead = credit.split(",", 1)[0].strip()
+    if lead and len(lead.split()) >= 2:
+        best = max(best, similarity(lead, got))
+    return best
 
 
 def _year_score(wanted: int | None, got: Any) -> float:
