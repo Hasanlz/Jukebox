@@ -92,6 +92,36 @@ def test_a_cover_or_karaoke_album_is_rejected():
     assert result[0].track.album is None
 
 
+def test_a_credit_with_several_performers_matches_the_album_artist():
+    # Spotify writes "Miley Cyrus, Billy Idol"; Deezer names the album artist
+    # only.  Comparing the whole credit (0.67) would drop an exact result.
+    client = client_for(
+        {
+            "data": [
+                row(
+                    "Night Crawling (feat. Billy Idol)",
+                    "Miley Cyrus",
+                    "Plastic Hearts",
+                    duration=189,
+                ),
+            ]
+        }
+    )
+    wanted = Track(
+        id="t2",
+        title="Night Crawling (feat. Billy Idol)",
+        artist="Miley Cyrus, Billy Idol",
+        duration_seconds=189,
+        platform="spotify",
+        native_id="t2",
+    )
+
+    result = enrich_occurrences([WantedOccurrence.direct(wanted)], client=client)
+
+    assert result[0].track.album == "Plastic Hearts"
+    assert result[0].track.album_artist == "Miley Cyrus"
+
+
 def test_a_different_song_by_the_artist_is_rejected():
     client = client_for(
         {

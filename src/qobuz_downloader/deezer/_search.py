@@ -17,6 +17,7 @@ timeout per track.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
@@ -25,7 +26,7 @@ import httpx
 
 from qobuz_downloader.domain import Track
 from qobuz_downloader.queue._model import WantedOccurrence
-from qobuz_downloader.text import duration_score, normalize, similarity
+from qobuz_downloader.text import clean_title, duration_score, normalize, similarity
 
 log = logging.getLogger(__name__)
 
@@ -132,14 +133,16 @@ class DeezerAlbumLookup:
             title = str(album.get("title", ""))
             if any(marker in title.casefold() for marker in _NOT_ORIGINAL):
                 continue
-            title_score = similarity(track.title, row.get("title"))
+            title_score = similarity(
+                clean_title(track.title), clean_title(row.get("title"))
+            )
             artist = row.get("artist")
             artist_name = (
                 str(artist.get("name"))
                 if isinstance(artist, dict) and artist.get("name")
                 else None
             )
-            artist_score = similarity(track.artist, artist_name)
+            artist_score = _artist_score(track.artist, artist_name)
             if title_score < MIN_TITLE or artist_score < MIN_ARTIST:
                 continue
             duration = row.get("duration")
@@ -185,6 +188,27 @@ def enrich_occurrences(
         return enriched
     finally:
         lookup.close()
+
+
+def _artist_score(wanted: str, got: str | None) -> float:
+    """Best similarity against any performer named in the credit.
+
+    Platform credits can list several performers ("Miley Cyrus, Billy Idol")
+    while Deezer names only the album artist.  Comparing the whole credit
+    would reject an otherwise exact result.
+    """
+
+    if not got:
+        return 0.0
+    names = [
+        part.strip()
+        for part in re.split(r",| & | and | feat\.? | ft\.? ", wanted)
+        if part.strip()
+    ]
+    best = similarity(wanted, got)
+    for name in names:
+        best = max(best, similarity(name, got))
+    return best
 
 
 def _release_year(album: Any) -> int | None:
