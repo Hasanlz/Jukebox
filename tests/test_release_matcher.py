@@ -696,6 +696,37 @@ def test_track_without_album_does_not_invent_a_pack_query():
     assert len(queries) == len({query.casefold() for query in queries})
 
 
+def test_joint_credit_also_searches_the_lead_performer():
+    # Spotify writes "Miley Cyrus, Billy Idol"; the album pack is credited to
+    # "Miley Cyrus" alone, so the joint string alone finds nothing.
+    wanted = track(
+        title="Night Crawling (feat. Billy Idol)",
+        artist="Miley Cyrus, Billy Idol",
+        album_name="Plastic Hearts",
+    )
+
+    queries = search_queries(wanted)
+
+    assert "Miley Cyrus, Billy Idol Plastic Hearts" in queries
+    assert "Miley Cyrus Plastic Hearts" in queries
+    assert "Miley Cyrus Night Crawling (feat. Billy Idol)" in queries
+
+
+def test_a_comma_inside_one_name_keeps_the_exact_query_first():
+    # "Tyler, The Creator" is one artist, not a joint credit: the exact query
+    # must stay, even though a lead-name variant is added as well.
+    wanted = track(
+        title="EARFQUAKE",
+        artist="Tyler, The Creator",
+        album_name="IGOR",
+    )
+
+    queries = search_queries(wanted)
+
+    assert queries[0] == "Tyler, The Creator EARFQUAKE"
+    assert len(queries) == len({query.casefold() for query in queries})
+
+
 def test_candidate_cache_keys_on_normalized_query():
     cache = CandidateCache()
     releases = (studio(),)

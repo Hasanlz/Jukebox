@@ -507,21 +507,46 @@ def search_queries(acquisition: Album | Track | Any) -> tuple[str, ...]:
     if _is_track_acquisition(acquisition):
         title = (_track_title(acquisition) or "").strip()
         for variant in _title_variants(title):
-            _add_query(queries, artist, variant)
+            _add_artist_queries(queries, artist, variant)
         album = (_acquisition_album(acquisition) or "").strip()
         if album:
             for variant in _title_variants(album):
-                _add_query(queries, artist, variant)
+                _add_artist_queries(queries, artist, variant)
                 if year is not None:
-                    _add_query(queries, artist, f"{variant} {year}")
+                    _add_artist_queries(queries, artist, f"{variant} {year}")
     else:
         album = (_album_for_scoring(acquisition) or "").strip()
         for variant in _title_variants(album):
-            _add_query(queries, artist, variant)
+            _add_artist_queries(queries, artist, variant)
             if year is not None:
-                _add_query(queries, artist, f"{variant} {year}")
+                _add_artist_queries(queries, artist, f"{variant} {year}")
 
     return tuple(queries)
+
+
+def _artist_variants(artist: str) -> tuple[str, ...]:
+    """The credit as written, plus its lead performer when a joint one.
+
+    Platforms credit collaborators as "Miley Cyrus, Billy Idol" while an
+    album pack is credited to "Miley Cyrus" alone; searching the joint string
+    finds nothing.  The full credit is always kept first so a comma that is
+    part of a name ("Tyler, The Creator") still gets its exact query.
+    """
+
+    variants = [artist]
+    lead = artist.split(",", 1)[0].strip()
+    if (
+        lead
+        and len(lead.split()) >= 2
+        and normalize(lead) != normalize(artist)
+    ):
+        variants.append(lead)
+    return tuple(variants)
+
+
+def _add_artist_queries(queries: list[str], artist: str, title: str) -> None:
+    for variant in _artist_variants(artist):
+        _add_query(queries, variant, title)
 
 
 def _title_variants(text: str) -> tuple[str, ...]:
