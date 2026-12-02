@@ -734,6 +734,37 @@ def _score(wanted: Track, candidate: _Candidate) -> float:
     return score
 
 
+def _tag_track(track: Track, candidate: _Candidate) -> Track:
+    """The track metadata to write into the imported file.
+
+    When the audio came from a pack for a *different* album than the one the
+    platform names (a compilation that carries the same recording), the file
+    must keep the source release's identity: its album, track number and
+    year.  Tagging it with the platform's album would claim the audio is
+    from a release that was never downloaded.
+    """
+
+    album = (candidate.album or "").strip()
+    if not album or normalize(album) == normalize(track.album):
+        return track
+    return replace(
+        track,
+        album=album,
+        album_artist=candidate.album_artist or track.album_artist,
+        track_number=(
+            candidate.track_number
+            if candidate.track_number is not None
+            else track.track_number
+        ),
+        disc_number=(
+            candidate.disc_number
+            if candidate.disc_number is not None
+            else track.disc_number
+        ),
+        year=candidate.year if candidate.year is not None else track.year,
+    )
+
+
 def _group_key(track: Track) -> str:
     native = track.native_id or track.id
     return "|".join(
@@ -1683,10 +1714,11 @@ class LibraryImporter:
                 raise OSError("copy was incomplete")
             _probe(partial)
             try:
+                tag_track = _tag_track(track, candidate)
                 tags.apply(
                     partial,
-                    track,
-                    track.cover_url,
+                    tag_track,
+                    tag_track.cover_url,
                     source,
                     audio_format=extension,
                 )

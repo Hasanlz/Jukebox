@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import stat
 import struct
+from dataclasses import replace
 import types
 import zipfile
 from pathlib import Path
@@ -203,6 +204,35 @@ def test_single_track_imports_tags_names_and_lyrics(tmp_path):
 
     assert source / "01 - Song.flac" in report.used_files
     assert report.ok
+
+
+def test_audio_from_an_alternate_album_keeps_the_source_album_tags(tmp_path):
+    # The platform names the Transformers soundtrack, but the only copy came
+    # from the Papercuts compilation.  The file must not claim to be from a
+    # release that was never downloaded.
+    wanted_track = replace(
+        make_track(1, title="New Divide", album="Transformers"),
+        track_number=None,
+    )
+    source_track = make_track(16, title="New Divide", album="Papercuts")
+    write_flac(tmp_path / "pack" / "16 - New Divide.flac", source_track)
+    occurrence = WantedOccurrence.playlist_entry(
+        wanted_track,
+        playlist_native_id="p1",
+        ordinal=1,
+        playlist_title="List",
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        tmp_path / "pack", occurrences=[occurrence]
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path.name == "01 - New Divide.flac"
+    audio = FLAC(str(item.path))
+    assert audio["album"] == ["Papercuts"]
+    assert audio["tracknumber"] == ["16"]
 
 
 def test_a_hires_file_replaces_a_cd_file_at_the_same_path(tmp_path):
