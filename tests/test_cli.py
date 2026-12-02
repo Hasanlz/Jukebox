@@ -357,10 +357,18 @@ def test_parser_defaults_match_the_ticket():
 
     assert args.quality == "hires"
     assert args.min_seeders == 1
-    assert args.max_parallel == 1
+    assert args.max_parallel == 3
     assert args.limit is None
     assert args.keep_torrents is False
     assert args.dry_run is False
+
+
+def test_max_parallel_is_bounded(capsys):
+    assert cli.main(["--max-parallel", "0"]) == 2
+    assert "at least 1" in capsys.readouterr().err
+
+    assert cli.main(["--max-parallel", "999"]) == 2
+    assert "at most" in capsys.readouterr().err
 
 
 def test_indexer_flags_override_environment():

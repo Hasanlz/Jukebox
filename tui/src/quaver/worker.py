@@ -684,6 +684,10 @@ class AcquisitionWorker(threading.Thread):
             min_seeders=services.min_seeders,
             keep_torrents=services.keep_torrents,
             download_root=services.torrent_root,
+            # The TUI's pause/resume controls and the "active torrent" bar
+            # assume exactly one acquisition at a time.  The CLI opts into
+            # parallel acquisitions; the TUI waits for a multi-active UI.
+            max_parallel=1,
         )
 
     # -- event plumbing ------------------------------------------------

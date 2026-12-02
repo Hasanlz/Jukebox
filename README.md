@@ -125,12 +125,22 @@ jukebox --dir ~/Music
 | `--allow-better` | off | Permit a release above the ceiling; the completion line says so |
 | `--min-seeders` | `1` | Reject releases with fewer seeders |
 | `--limit` | none | Download at most this many tracks this run; the rest stay queued |
-| `--max-parallel` | `1` | Acquisitions to run at once |
+| `--max-parallel` | `3` | Acquisitions to download at once (1–16) |
 | `--keep-torrents` | off | Leave completed torrents seeding after import; default removes them with their data |
 | `--dry-run` | off | Resolve metadata, search, and print the selected release and every rejection reason. Adds no torrent, writes no file, needs no qBittorrent |
 | `--no-lyrics` | off | Do not save `.lrc` lyric files |
 | `--no-enrich` | off | Do not fill album metadata missing from a playlist with Deezer's public search |
 | `--verbose` | off | Print rejected candidates and debug logging to stderr |
+
+`--max-parallel` controls how many acquisitions are in flight together. Each
+one searches, adds its own torrent, waits for completion and imports
+independently, so a stalled swarm no longer holds up the rest of the queue and
+the next download starts while the previous release is being tagged. The
+default of 3 fits inside qBittorrent's default active-download limit; raising
+it above that only queues more torrents inside qBittorrent. Free disk
+space is budgeted per in-flight release, so parallel downloads cannot both
+claim the same bytes. The TUI intentionally stays at one active acquisition
+until its single-torrent controls grow a multi-active view.
 
 Service overrides: `--indexer-url`, `--indexer-api-key`,
 `--indexer-categories`, `--indexer-timeout`, `--qbittorrent-url`,

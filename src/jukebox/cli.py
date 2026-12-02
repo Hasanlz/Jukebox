@@ -26,6 +26,7 @@ import logging
 import os
 import sys
 import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -50,6 +51,7 @@ from jukebox.spotify.factory import make_spotify
 from jukebox.tidal.metadata import TidalMetadata
 from jukebox.torrent import (
     DEFAULT_CATEGORIES,
+    MAX_PARALLEL,
     AcquisitionRunner,
     ImportedTrack,
     IndexerError,
@@ -450,15 +452,19 @@ class Reporter:
         self.allow_better = allow_better
         self.secrets = tuple(secret for secret in secrets if secret)
         self.first_release: dict[str, str] = {}
+        # Parallel acquisitions report from worker threads.
+        self._lock = threading.RLock()
 
     def safe(self, value: object) -> str:
         return redact(str(value), *self.secrets)
 
     def out(self, value: object) -> None:
-        print(self.safe(value))
+        with self._lock:
+            print(self.safe(value))
 
     def err(self, value: object) -> None:
-        print(self.safe(value), file=sys.stderr)
+        with self._lock:
+            print(self.safe(value), file=sys.stderr)
 
     def __call__(self, event: ProgressEvent) -> None:
         kind = event.kind
@@ -773,8 +779,11 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-parallel",
         type=int,
-        default=1,
-        help="acquisitions to run at once (default: 1)",
+        default=3,
+        help=(
+            "acquisitions to download at once (default: 3; qBittorrent's own"
+            f" active-download limit still caps this, maximum: {MAX_PARALLEL})"
+        ),
     )
     parser.add_argument(
         "--keep-torrents",
@@ -881,6 +890,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.max_parallel < 1:
         print("error: --max-parallel must be at least 1", file=sys.stderr)
+        return 2
+    if args.max_parallel > MAX_PARALLEL:
+        print(
+            f"error: --max-parallel must be at most {MAX_PARALLEL}",
+            file=sys.stderr,
+        )
         return 2
     if args.limit is not None and args.limit < 0:
         print("error: --limit cannot be negative", file=sys.stderr)

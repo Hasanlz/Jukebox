@@ -131,6 +131,13 @@ Running the tool without URLs, or re-running the same URL: completed
 Acquisitions are skipped, active torrents are reattached by info hash, and
 pending/failed rows are retried without re-reading the source playlists.
 
+**Parallel acquisition**:
+Running several Acquisitions at once, up to `--max-parallel`. Each one owns its
+torrent, import and space reservation; the Queue guarantees thread-safe access
+and reports still list plans in their original order. Downloading, importing
+and waiting therefore overlap without changing the identity rules.
+_Avoid_: concurrent downloads (ambiguous with peers inside one torrent)
+
 **Naming template**:
 A user-defined pattern, with placeholders such as artist, album, title, disc
 and year, that determines the names of imported files and directories.
