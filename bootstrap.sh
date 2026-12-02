@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
 # Quaver bootstrap — download the project and start the setup wizard.
-#   curl -fsSL https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Hasanlz/Jukebox/main/bootstrap.sh | bash
 #
 # Override with env: QUAVER_REPO_URL, QUAVER_REF (default main), QUAVER_HOME
 # (default ~/quaver). Extra arguments are passed to wizard.py (e.g. --defaults).
 set -euo pipefail
 
-REPO_URL="${QUAVER_REPO_URL:-https://github.com/Hasanlz/qobuz-downloader.git}"
+REPO_URL="${QUAVER_REPO_URL:-https://github.com/Hasanlz/Jukebox.git}"
 REF="${QUAVER_REF:-main}"
 DEST="${QUAVER_HOME:-$HOME/quaver}"
 

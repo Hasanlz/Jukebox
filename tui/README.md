@@ -1,7 +1,7 @@
 # Quaver
 
 **Quaver** — a terminal UI for the torrent acquisition backend of
-[jukebox](https://github.com/Hasanlz/qobuz-downloader).
+[jukebox](https://github.com/Hasanlz/Jukebox).
 
 Paste a Spotify, Qobuz, Deezer or Tidal track/album/artist/playlist URL, preview
 the release a Torznab indexer would pick, queue it, and watch qBittorrent

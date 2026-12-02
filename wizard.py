@@ -280,7 +280,7 @@ def stage_system() -> None:
     if not (REPO_ROOT / "pyproject.toml").exists() or not (REPO_ROOT / "tui").is_dir():
         fail("run the wizard from a clone of the jukebox repository (pyproject.toml + tui/ "
              "must be next to this script).")
-        say("git clone https://github.com/Hasanlz/qobuz-downloader && cd qobuz-downloader && python wizard.py")
+        say("git clone https://github.com/Hasanlz/Jukebox && cd Jukebox && python wizard.py")
         raise SystemExit(1)
     good("repository layout OK")
     pause()

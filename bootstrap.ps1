@@ -1,13 +1,13 @@
 # Quaver bootstrap — download the project and start the setup wizard.
 #
-#   powershell -c "irm https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.ps1 | iex"
+#   powershell -c "irm https://raw.githubusercontent.com/Hasanlz/Jukebox/main/bootstrap.ps1 | iex"
 #
 # Override with env: QUAVER_REPO_URL, QUAVER_REF (default main), QUAVER_HOME
 # (default $env:USERPROFILE\quaver). Extra arguments reach wizard.py (--defaults).
 
 $ErrorActionPreference = 'Stop'
 
-$RepoUrl = if ($env:QUAVER_REPO_URL) { $env:QUAVER_REPO_URL } else { 'https://github.com/Hasanlz/qobuz-downloader.git' }
+$RepoUrl = if ($env:QUAVER_REPO_URL) { $env:QUAVER_REPO_URL } else { 'https://github.com/Hasanlz/Jukebox.git' }
 $Ref     = if ($env:QUAVER_REF)     { $env:QUAVER_REF }     else { 'main' }
 $Dest    = if ($env:QUAVER_HOME)    { $env:QUAVER_HOME }    else { Join-Path $env:USERPROFILE 'quaver' }
 $RepoWeb = ($RepoUrl -replace '\.git$', '')

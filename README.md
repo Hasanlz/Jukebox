@@ -9,9 +9,10 @@ lyrics.
 - **No music subscription, login, token or ARL is required.** The four
   platforms are metadata sources, never download sources.
 - **Torrents only.** Streaming, stream-ripping and DRM removal are gone.
-- The command and Python package are `jukebox`. The tool was previously
-  called `qobuz-downloader` and then `music-downloader`; both old commands
-  are gone. The GitHub repository slug is still `qobuz-downloader`.
+- The command and Python package are `jukebox`, and the repository is
+  [`Hasanlz/Jukebox`](https://github.com/Hasanlz/Jukebox). The tool was
+  previously called `qobuz-downloader` and then `music-downloader`; both old
+  commands are gone.
 
 ## Requirements
 
@@ -31,8 +32,8 @@ There is **no Qobuz, Tidal or Deezer subscription requirement**.
 ## Install
 
 ```bash
-git clone https://github.com/Hasanlz/qobuz-downloader.git
-cd qobuz-downloader
+git clone https://github.com/Hasanlz/Jukebox.git
+cd Jukebox
 pip install -e .
 ```
 
@@ -235,11 +236,11 @@ python3 wizard.py         # macOS / Linux
 or run the bootstrap from a clean machine:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Hasanlz/Jukebox/main/bootstrap.sh | bash
 ```
 
 ```powershell
-powershell -c "irm https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/main/bootstrap.ps1 | iex"
+powershell -c "irm https://raw.githubusercontent.com/Hasanlz/Jukebox/main/bootstrap.ps1 | iex"
 ```
 
 ## Design docs

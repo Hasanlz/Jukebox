@@ -128,7 +128,7 @@ class LiveTorznab:
             headers={
                 "User-Agent": (
                     "jukebox/0.3 "
-                    "(https://github.com/Hasanlz/qobuz-downloader)"
+                    "(https://github.com/Hasanlz/Jukebox)"
                 )
             },
         )

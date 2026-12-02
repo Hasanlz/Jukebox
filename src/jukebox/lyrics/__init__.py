@@ -11,7 +11,7 @@ class LrcLib(LyricsSource):
     def __init__(self, http: httpx.Client | None = None, attempts: int = 2) -> None:
         self._http = http or httpx.Client(
             base_url="https://lrclib.net",
-            headers={"User-Agent": "jukebox/0.3 (https://github.com/Hasanlz/qobuz-downloader)"},
+            headers={"User-Agent": "jukebox/0.3 (https://github.com/Hasanlz/Jukebox)"},
             timeout=30.0,
         )
         self._attempts = attempts

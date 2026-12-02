@@ -33,6 +33,8 @@ This is a clean break, not another alias layer:
 - The console command is `jukebox`; `qobuz-downloader` and
   `music-downloader` are removed.
 - The distribution name is `jukebox`, version `0.3.0` (breaking rename).
+- The GitHub repository is renamed to `Hasanlz/Jukebox`; GitHub redirects the
+  old URLs, and clone/bootstrap links use the new slug.
 - Temp downloads live in `$TMPDIR/jukebox`, and HTTP User-Agent strings
   identify as `jukebox/0.3`.
 - The Qobuz *metadata platform* keeps its name: `src/jukebox/qobuz/`,
@@ -49,8 +51,8 @@ This is a clean break, not another alias layer:
   resume unchanged.
 - A partial download left in the old `$TMPDIR/qobuz-downloader` is orphaned;
   it is re-fetched on the next run.
-- The GitHub repository slug is unchanged (`Hasanlz/qobuz-downloader`), so
-  clone and bootstrap URLs keep working until the repository itself is
-  renamed.
+- The GitHub repository moved from `Hasanlz/qobuz-downloader` to
+  `Hasanlz/Jukebox`. GitHub redirects the old clone, bootstrap and issue
+  URLs, so existing checkouts keep pulling until they update the remote.
 - A future watcher outside this repository (for example a browser front end)
   should adopt `jukebox` as the product name.
