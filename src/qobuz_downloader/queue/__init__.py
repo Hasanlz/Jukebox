@@ -150,6 +150,8 @@ class Queue(ABC):
 
 
 def _track_from_dict(payload: dict[str, Any]) -> Track:
+    payload = dict(payload)
+    payload["alternate_albums"] = tuple(payload.get("alternate_albums") or ())
     return Track(**payload)
 
 

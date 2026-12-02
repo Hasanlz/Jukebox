@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
 from qobuz_downloader.domain import Album, Quality, Release, Track
@@ -481,10 +481,13 @@ def _match_score(release: Release, acquisition: Album | Track | Any) -> float:
     if not _is_track_acquisition(acquisition):
         return score_album(release, acquisition)
     track_score = score_track(release, acquisition)
-    if _acquisition_album(acquisition):
-        # A single track may fall back to the album pack, which is scored as
-        # an album against the named album rather than the track title.
-        return max(track_score, score_album(release, acquisition))
+    # A single track may fall back to an album pack.  It can appear on more
+    # than one album (a compilation, a soundtrack), so every known album is
+    # scored as a pack and the best one wins.
+    for album in _album_names(acquisition):
+        track_score = max(
+            track_score, score_album(release, replace(acquisition, album=album))
+        )
     return track_score
 
 
@@ -510,8 +513,7 @@ def search_queries(acquisition: Album | Track | Any) -> tuple[str, ...]:
         title = (_track_title(acquisition) or "").strip()
         for variant in _title_variants(title):
             _add_artist_queries(queries, artist, variant)
-        album = (_acquisition_album(acquisition) or "").strip()
-        if album:
+        for album in _album_names(acquisition):
             for variant in _title_variants(album):
                 _add_artist_queries(queries, artist, variant)
                 if year is not None:
@@ -618,6 +620,29 @@ def _album_for_scoring(acquisition: Any) -> str | None:
     if _is_track_acquisition(acquisition):
         return None
     return getattr(acquisition, "title", None)
+
+
+def _album_names(acquisition: Any) -> tuple[str, ...]:
+    """Every album that may carry the wanted recording, primary first.
+
+    A track can live on its original album, a compilation and a soundtrack.
+    The platform fills ``alternate_albums`` from its catalogue; the matcher
+    treats each as a possible pack and may download one of them.
+    """
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for name in (_acquisition_album(acquisition),) + tuple(
+        getattr(acquisition, "alternate_albums", ()) or ()
+    ):
+        if not name:
+            continue
+        folded = normalize(name)
+        if not folded or folded in seen:
+            continue
+        seen.add(folded)
+        names.append(str(name))
+    return tuple(names)
 
 
 def _track_title(acquisition: Any) -> str | None:

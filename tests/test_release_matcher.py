@@ -8,6 +8,7 @@ unknown seeders and the "no candidate disappears" partition guarantee.
 """
 
 import hashlib
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -664,6 +665,43 @@ def test_selection_is_deterministic_for_identical_candidate_sets():
 # ---------------------------------------------------------------------------
 # search_queries and the run-local cache
 # ---------------------------------------------------------------------------
+
+
+def test_a_hi_res_pack_for_an_alternate_album_is_selectable():
+    # Track metadata names the soundtrack, but the only hi-res copy of the
+    # recording is on the Papercuts compilation, listed as an alternate.
+    wanted = replace(
+        track(
+            title="New Divide",
+            artist="Linkin Park",
+            album_name="Transformers: Revenge Of The Fallen The Album",
+            year=2009,
+        ),
+        alternate_albums=("Papercuts",),
+    )
+    pack = make_release("Linkin Park - Papercuts (2024) [24Bit-96kHz] FLAC")
+
+    selection = choose([pack], wanted, Quality.HIRES_192)
+
+    assert selection.selected
+    assert selection.selected[0].release is pack
+
+
+def test_alternate_albums_are_searched_too():
+    wanted = replace(
+        track(
+            title="New Divide",
+            artist="Linkin Park",
+            album_name="Transformers: Revenge Of The Fallen The Album",
+            year=2009,
+        ),
+        alternate_albums=("Papercuts",),
+    )
+
+    queries = search_queries(wanted)
+
+    assert "Linkin Park Papercuts" in queries
+    assert "Linkin Park Transformers: Revenge Of The Fallen The Album" in queries
 
 
 def test_ampersand_and_the_word_and_name_the_same_album():

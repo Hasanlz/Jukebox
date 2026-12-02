@@ -38,6 +38,10 @@ class Track:
     disc_number: int | None = None
     isrc: str | None = None
     cover_url: str | None = None
+    #: Other albums that carry this same recording (a compilation, a
+    #: soundtrack, a "greatest hits").  A single track may only exist in a
+    #: pack for one of these, so the matcher considers them as pack sources.
+    alternate_albums: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

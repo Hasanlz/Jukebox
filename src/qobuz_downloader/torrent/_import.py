@@ -46,7 +46,7 @@ from qobuz_downloader.bytesource import ByteSource, HttpByteSource
 from qobuz_downloader.domain import Quality, Track
 from qobuz_downloader.lyrics import LyricsSource
 from qobuz_downloader.naming import Naming
-from qobuz_downloader.queue._model import WantedOccurrence
+from qobuz_downloader.queue._model import OccurrenceKind, WantedOccurrence
 from qobuz_downloader.text import duration_score, normalize, similarity
 
 log = logging.getLogger(__name__)
@@ -690,6 +690,10 @@ class _WantedGroup:
     key: str
     track: Track
     occurrences: list[WantedOccurrence]
+    #: Playlist position, when this group is one entry of a playlist.  The
+    #: file is numbered by that position, not by the position of the track
+    #: on whichever album the release happens to be.
+    position: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -705,10 +709,24 @@ def _group_wanted(wanted: Sequence[WantedOccurrence]) -> list[_WantedGroup]:
         key = _group_key(occurrence.track)
         group = groups.get(key)
         if group is None:
-            groups[key] = _WantedGroup(key, occurrence.track, [occurrence])
+            groups[key] = _WantedGroup(
+                key,
+                occurrence.track,
+                [occurrence],
+                position=_playlist_position(occurrence),
+            )
         else:
             group.occurrences.append(occurrence)
+            if group.position is None:
+                group.position = _playlist_position(occurrence)
     return list(groups.values())
+
+
+def _playlist_position(occurrence: WantedOccurrence) -> int | None:
+    if occurrence.kind is not OccurrenceKind.PLAYLIST_ENTRY:
+        return None
+    position = getattr(occurrence, "position", None)
+    return position if isinstance(position, int) and position > 0 else None
 
 
 def _assign(
@@ -1474,6 +1492,7 @@ class LibraryImporter:
                 source,
                 multi_disc,
                 claimed,
+                display_number=item.group.position,
             )
             outcomes[item.group.key] = outcome
             if outcome.status in (ImportStatus.IMPORTED, ImportStatus.SKIPPED):
@@ -1517,6 +1536,8 @@ class LibraryImporter:
         source: ByteSource,
         multi_disc: bool,
         claimed: dict[Path, str],
+        *,
+        display_number: int | None = None,
     ) -> _Outcome:
         if candidate.corrupt_reason is not None:
             return _Outcome(
@@ -1540,8 +1561,17 @@ class LibraryImporter:
             )
 
         extension = ".flac" if info.format == "flac" else ".mp3"
-        naming = _multi_disc_naming(options.naming, multi_disc)
-        path = naming.path_for(track, extension=extension)
+        if display_number is not None:
+            # A playlist entry keeps its playlist position in the filename;
+            # its tags still describe the recording on the source album.
+            naming = options.naming
+            naming_track = replace(
+                track, track_number=display_number, disc_number=None
+            )
+        else:
+            naming = _multi_disc_naming(options.naming, multi_disc)
+            naming_track = track
+        path = naming.path_for(naming_track, extension=extension)
         path = _claim_path(path, key, claimed)
         fell_back = info.quality < options.ceiling
 

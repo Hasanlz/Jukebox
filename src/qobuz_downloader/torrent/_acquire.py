@@ -429,6 +429,7 @@ class AcquisitionRunner:
                 year=item.acquisition.year,
                 platform=item.acquisition.platform,
                 native_id=item.acquisition.native_id,
+                alternate_albums=item.acquisition.alternate_albums,
             )
             if refreshed != acquisition:
                 acquisition = self.queue.upsert_acquisition(refreshed)

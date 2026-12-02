@@ -37,6 +37,9 @@ SEARCH_URL = "https://api.deezer.com/search"
 MIN_TITLE = 0.85
 MIN_ARTIST = 0.7
 
+#: How many other albums to offer the matcher as pack sources.
+_MAX_ALTERNATE_ALBUMS = 6
+
 #: Album names that are somebody else's recording of the song.
 _NOT_ORIGINAL = (
     "karaoke",
@@ -62,7 +65,9 @@ class DeezerAlbumLookup:
         self._client = client
         self._owns = client is None
         self._timeout = timeout
-        self._cache: dict[tuple[str, str], tuple[str, str | None, int | None]] = {}
+        self._cache: dict[
+            tuple[str, str], tuple[str, str | None, int | None, tuple[str, ...]]
+        ] = {}
         self._disabled = False
 
     def close(self) -> None:
@@ -76,8 +81,8 @@ class DeezerAlbumLookup:
         if not key[0] or not key[1]:
             return track
         if key not in self._cache:
-            self._cache[key] = self._search(track) or (None, None, None)
-        album, album_artist, year = self._cache[key]
+            self._cache[key] = self._search(track) or (None, None, None, ())
+        album, album_artist, year, alternates = self._cache[key]
         if not album:
             return track
         return replace(
@@ -85,6 +90,7 @@ class DeezerAlbumLookup:
             album=album,
             album_artist=album_artist or track.album_artist,
             year=track.year if track.year is not None else year,
+            alternate_albums=alternates,
         )
 
     # -- internals -------------------------------------------------------
@@ -123,15 +129,17 @@ class DeezerAlbumLookup:
         if not isinstance(rows, list):
             return None
 
-        best: tuple[float, dict[str, Any]] | None = None
+        scored: list[tuple[float, dict[str, Any], str, str | None]] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             album = row.get("album")
             if not isinstance(album, dict) or not album.get("title"):
                 continue
-            title = str(album.get("title", ""))
-            if any(marker in title.casefold() for marker in _NOT_ORIGINAL):
+            album_title = str(album.get("title", "")).strip()
+            if not album_title:
+                continue
+            if any(marker in album_title.casefold() for marker in _NOT_ORIGINAL):
                 continue
             title_score = similarity(
                 clean_title(track.title), clean_title(row.get("title"))
@@ -151,20 +159,31 @@ class DeezerAlbumLookup:
                 + artist_score * 0.25
                 + duration_score(track.duration_seconds, duration) * 0.15
             )
-            if best is None or score > best[0]:
-                best = (score, row)
+            scored.append((score, row, album_title, artist_name))
 
-        if best is None:
+        if not scored:
             return None
-        row = best[1]
-        album_title = str(row["album"]["title"]).strip()
-        artist = row.get("artist")
-        album_artist = (
-            str(artist.get("name")).strip()
-            if isinstance(artist, dict) and artist.get("name")
-            else None
+        scored.sort(key=lambda entry: -entry[0])
+        best_score, row, best_album, best_artist = scored[0]
+        # Every other album that carries the same recording is a potential
+        # pack source, best match first.  Bounded so a track with a dozen
+        # compilations does not multiply the indexer queries without limit.
+        alternates: list[str] = []
+        seen = {normalize(best_album)}
+        for _, _, album_title, _ in scored:
+            folded = normalize(album_title)
+            if folded in seen:
+                continue
+            seen.add(folded)
+            alternates.append(album_title)
+            if len(alternates) >= _MAX_ALTERNATE_ALBUMS:
+                break
+        return (
+            best_album,
+            best_artist,
+            _release_year(row.get("album")),
+            tuple(alternates),
         )
-        return album_title, album_artist, _release_year(row.get("album"))
 
 
 def enrich_occurrences(

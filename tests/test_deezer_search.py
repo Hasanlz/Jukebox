@@ -76,6 +76,32 @@ def test_existing_album_is_never_overwritten_and_is_not_looked_up():
     assert calls == []
 
 
+def test_other_albums_with_the_same_recording_become_pack_candidates():
+    # "New Divide" is on the Transformers soundtrack, the 2009 single and the
+    # 2024 Papercuts compilation.  The compilation is the only hi-res source,
+    # so it must reach the matcher as an album pack candidate.
+    client = client_for(
+        {
+            "data": [
+                row("New Divide", "Linkin Park", "Transformers: Revenge Of The Fallen The Album"),
+                row("New Divide", "Linkin Park", "New Divide"),
+                row("New Divide", "Linkin Park", "Papercuts"),
+            ]
+        }
+    )
+
+    result = enrich_occurrences(
+        [occurrence(title="New Divide", artist="Linkin Park", duration=268)],
+        client=client,
+    )
+
+    enriched = result[0].track
+    assert enriched.album == "Transformers: Revenge Of The Fallen The Album"
+    assert "Papercuts" in enriched.alternate_albums
+    assert "New Divide" in enriched.alternate_albums
+    assert enriched.album not in enriched.alternate_albums
+
+
 def test_a_cover_or_karaoke_album_is_rejected():
     client = client_for(
         {

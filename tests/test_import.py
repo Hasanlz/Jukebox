@@ -204,6 +204,31 @@ def test_single_track_imports_tags_names_and_lyrics(tmp_path):
     assert report.ok
 
 
+def test_playlist_entry_is_named_by_its_playlist_position(tmp_path):
+    # The same recording lives on many albums; in a playlist folder the file
+    # is numbered by its playlist position, while the tags still describe the
+    # album the audio came from.
+    source = tmp_path / "torrent"
+    track = make_track(16, title="New Divide", album="Papercuts")
+    write_flac(source / "16 - New Divide.flac", track)
+    occurrence = WantedOccurrence.playlist_entry(
+        track,
+        playlist_native_id="p1",
+        ordinal=1,
+        playlist_title="List",
+    )
+    importer = make_importer(tmp_path)
+
+    report = importer.import_completed(source, occurrences=[occurrence])
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path.name == "01 - New Divide.flac"
+    audio = FLAC(str(item.path))
+    assert audio["tracknumber"] == ["16"]
+    assert audio["album"] == ["Papercuts"]
+
+
 # ---------------------------------------------------------------------------
 # Album packs, extras and scene junk
 # ---------------------------------------------------------------------------

@@ -200,6 +200,7 @@ def _acquisition(
         year=track.year,
         platform=first.platform,
         native_id=first.native_id,
+        alternate_albums=tuple(track.alternate_albums or ()),
     )
 
 

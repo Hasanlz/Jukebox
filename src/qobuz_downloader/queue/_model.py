@@ -250,6 +250,8 @@ class Acquisition:
     attempts: int = 0
     selected: Release | None = None
     reason: str | None = None
+    #: Albums other than ``album`` that carry the wanted recording.
+    alternate_albums: tuple[str, ...] = ()
 
     @classmethod
     def for_occurrence(
