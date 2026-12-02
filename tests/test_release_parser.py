@@ -592,6 +592,18 @@ CASES = [
         dict(artist="The Beatles", album="The White Album", year=1968, format="FLAC"),
     ),
     (
+        "Kanye West - 808s &amp; Heartbreak (2008) Mp3 320kbps [PMEDIA]",
+        dict(
+            artist="Kanye West",
+            album="808s & Heartbreak",
+            year=2008,
+            format="MP3",
+            bitrate=320,
+            group="PMEDIA",
+            quality=Quality.LOSSY,
+        ),
+    ),
+    (
         "1989 (Taylor's Version) [FLAC]",
         dict(artist=None, album="1989 (Taylor's Version)", group=None),
     ),

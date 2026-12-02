@@ -19,6 +19,7 @@ the provider category is only a hint and never overrides a title that says
 
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass, replace
 from typing import Any
@@ -487,7 +488,9 @@ def _parse_release(title: str, release: Release | None) -> ParsedRelease:
 
 def _coerce_title(title: Any) -> str:
     if isinstance(title, str):
-        return title
+        # Some trackers double-encode the ampersand; XML decoding leaves a
+        # literal "&amp;" in the title ("808s &amp; Heartbreak").
+        return html.unescape(title)
     if title is None:
         return ""
     try:
