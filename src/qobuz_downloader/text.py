@@ -54,7 +54,10 @@ def normalize(text: str | None) -> str:
     """Fold case, accents and punctuation so two spellings can compare."""
     if text is None:
         return ""
-    decomposed = unicodedata.normalize("NFKD", text.casefold())
+    # "808s & Heartbreak" and "808s and Heartbreak" are the same album.
+    decomposed = unicodedata.normalize(
+        "NFKD", text.casefold().replace("&", " and ")
+    )
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     latin = re.sub(r"[^a-z0-9]+", " ", stripped).strip()
     if latin:

@@ -666,6 +666,23 @@ def test_selection_is_deterministic_for_identical_candidate_sets():
 # ---------------------------------------------------------------------------
 
 
+def test_ampersand_and_the_word_and_name_the_same_album():
+    # "808s & Heartbreak" on the platform, "808s and Heartbreak" in the
+    # torrent name.
+    wanted = track(
+        title="Heartless",
+        artist="Kanye West",
+        album_name="808s & Heartbreak",
+        year=2008,
+    )
+    pack = make_release("Kanye West - 808s and Heartbreak (2008 MP3@320kbps)")
+
+    selection = choose([pack], wanted, Quality.HIRES_192, allow_lossy=True)
+
+    assert selection.selected
+    assert selection.selected[0].release is pack
+
+
 def test_album_pack_credited_to_the_lead_performer_matches_a_joint_credit():
     wanted = track(
         title="Night Crawling (feat. Billy Idol)",
