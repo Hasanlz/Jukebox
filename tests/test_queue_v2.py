@@ -1,4 +1,6 @@
+import hashlib
 import sqlite3
+import threading
 
 import pytest
 
@@ -281,3 +283,61 @@ def test_acquisition_for_occurrence_is_album_and_track_correctly():
     single = WantedOccurrence.direct(track("t9", album=""))
     assert album.kind == "album"
     assert Acquisition.for_occurrence(single).kind == "track"
+
+
+def test_sqlite_queue_public_methods_are_thread_safe(tmp_path):
+    """The runner calls one queue from several acquisition workers.
+
+    ``check_same_thread=False`` alone is not enough without serialization, and
+    the default ``check_same_thread=True`` would reject every worker outright.
+    """
+
+    queue = SqliteQueue(tmp_path / "threaded.sqlite3")
+    wanted = [
+        WantedOccurrence.album_track(
+            track(f"t{index}", album=f"Album {index}"),
+            album_native_id=f"a{index}",
+            album_title=f"Album {index}",
+        )
+        for index in range(8)
+    ]
+    queue.add_occurrences(wanted)
+
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(len(wanted), timeout=5)
+
+    def worker(occurrence: WantedOccurrence) -> None:
+        try:
+            barrier.wait()
+            assert queue.acquisition(occurrence.acquisition_id) is not None
+            assert queue.occurrence(occurrence.key) is not None
+            queue.record_torrent(
+                TorrentRecord(
+                    info_hash=hashlib.sha1(
+                        occurrence.key.encode()
+                    ).hexdigest(),
+                    acquisition_id=occurrence.acquisition_id,
+                    save_path="/downloads",
+                    state="downloading",
+                    progress=0.5,
+                    added_at="now",
+                    updated_at="now",
+                )
+            )
+            queue.acquisition(occurrence.acquisition_id)
+        except BaseException as error:  # noqa: BLE001 - reported below
+            errors.append(error)
+
+    threads = [
+        threading.Thread(target=worker, args=(occurrence,))
+        for occurrence in wanted
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert errors == []
+    assert len(queue.torrents()) == len(wanted)
+    assert not any(thread.is_alive() for thread in threads)
+    queue.close()

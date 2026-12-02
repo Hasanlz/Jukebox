@@ -14,9 +14,11 @@ v1 database is copied to a timestamped ``.bak`` before its rows are migrated;
 the legacy ``tracks`` table is never altered or deleted.
 """
 
+import functools
 import json
 import shutil
 import sqlite3
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
@@ -40,6 +42,38 @@ from jukebox.queue._model import (
 )
 
 SCHEMA_VERSION = 2
+
+
+def _synchronized(method):
+    """Serialize one queue method on the instance's re-entrant lock.
+
+    Queue calls are short next to the network and disk waits the acquisition
+    runner performs, so one coarse lock per queue is cheaper than teaching
+    every caller how to coordinate.  ``RLock`` lets an implementation method
+    call another public method without deadlocking.
+    """
+
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return locked
+
+
+def _synchronized_public_methods(cls):
+    """Apply :func:`_synchronized` to every public method of ``cls``.
+
+    The runner uses a queue from several worker threads; making the guarantee
+    live here (rather than in a caller-side adapter) is what keeps the two
+    implementations interchangeable.
+    """
+
+    for name, value in list(vars(cls).items()):
+        if name.startswith("_") or not callable(value):
+            continue
+        setattr(cls, name, _synchronized(value))
+    return cls
 
 
 class Status(Enum):
@@ -159,8 +193,10 @@ def _track_to_dict(track: Track) -> dict[str, Any]:
     return asdict(track)
 
 
+@_synchronized_public_methods
 class InMemoryQueue(Queue):
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         # legacy track API
         self._tracks: dict[str, Track] = {}
         self._status: dict[str, Status] = {}
@@ -412,11 +448,16 @@ _LEGACY_STATUS = {
 }
 
 
+@_synchronized_public_methods
 class SqliteQueue(Queue):
     def __init__(self, path: Path) -> None:
+        self._lock = threading.RLock()
         path.parent.mkdir(parents=True, exist_ok=True)
         existed = path.exists() and path.stat().st_size > 0
-        self._db = sqlite3.connect(path)
+        # The acquisition runner uses one queue from several worker threads.
+        # Python's thread-affinity check only rejects a *different* thread
+        # touching the connection; the lock above serializes actual access.
+        self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS tracks ("
             "id TEXT PRIMARY KEY, "
@@ -461,7 +502,7 @@ class SqliteQueue(Queue):
             backup = path.with_name(f"{path.name}.v1-{stamp}.bak")
             self._db.close()
             shutil.copy2(path, backup)
-            self._db = sqlite3.connect(path)
+            self._db = sqlite3.connect(path, check_same_thread=False)
 
         with self._db:
             for statement in _V2_SCHEMA:
