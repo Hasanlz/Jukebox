@@ -25,6 +25,7 @@ import hashlib
 import logging
 import os
 import re
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -735,6 +736,9 @@ class QBittorrentClient:
         self._sleep = sleep
         self._clock = clock
         self._authenticated = config.api_key is not None
+        # Parallel workers can all discover an expired session at once; one
+        # login is enough, the rest should reuse the cookie.
+        self._auth_lock = threading.RLock()
         self._known_categories: set[str] = set()
         _register_secret(config.password)
         _register_secret(config.api_key)
@@ -1137,6 +1141,12 @@ class QBittorrentClient:
         return response
 
     def _login(self) -> None:
+        with self._auth_lock:
+            self._login_locked()
+
+    def _login_locked(self) -> None:
+        if self._authenticated:
+            return
         if self._config.api_key is not None:
             self._authenticated = True
             return

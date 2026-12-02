@@ -32,8 +32,10 @@ import inspect
 import logging
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,6 +72,11 @@ log = logging.getLogger(__name__)
 
 #: Five consecutive hard failures stop the run, mirroring the streaming CLI.
 MAX_CONSECUTIVE_FAILURES = 5
+
+#: Upper bound on concurrent acquisitions.  qBittorrent's own "maximum active
+#: downloads" setting is the real ceiling; past a handful of torrents extra
+#: workers only contend for the same swarm, disk and connection pool.
+MAX_PARALLEL = 16
 
 #: Taxonomy strings owned by ticket 09/11.  Keeping them here as constants
 #: makes the progress queue and CLI output agree without importing prose.
@@ -304,6 +311,8 @@ class AcquisitionRunner:
     ) -> None:
         if int(max_parallel) < 1:
             raise ValueError("max_parallel must be at least 1")
+        if int(max_parallel) > MAX_PARALLEL:
+            raise ValueError(f"max_parallel must be at most {MAX_PARALLEL}")
         if int(max_attempts) < 1:
             raise ValueError("max_attempts must be at least 1")
         self.indexer = indexer
@@ -316,8 +325,11 @@ class AcquisitionRunner:
         self.allow_lossy = allow_lossy
         self.allow_better = allow_better
         self.min_seeders = min_seeders
-        # Exposed for the CLI/TUI; the loop is intentionally serial by
-        # default because album packs already saturate a swarm connection.
+        # The default stays serial for programmatic callers and the TUI; the
+        # CLI opts into several acquisitions at once.  Album packs already
+        # saturate one swarm, but a mixed queue benefits from overlapping a
+        # stalled torrent with another, and from importing while the next
+        # release downloads.
         self.max_parallel = int(max_parallel)
         self.keep_torrents = keep_torrents
         self.limit = limit
@@ -333,6 +345,13 @@ class AcquisitionRunner:
         )
         self._import_root = Path(import_root or import_path) if (import_root or import_path) else None
         self._cache = CandidateCache()
+        self._cache_lock = threading.Lock()
+        self._emit_lock = threading.RLock()
+        self._space_lock = threading.Lock()
+        self._import_lock = threading.Lock()
+        self._release_locks: dict[str, threading.Lock] = {}
+        self._release_locks_guard = threading.Lock()
+        self._reserved_bytes = 0
         self._consecutive_failures = 0
         self._stopped = False
 
@@ -359,48 +378,96 @@ class AcquisitionRunner:
                 self.limit if limit is None else limit,
             )
 
+        self._consecutive_failures = 0
+        self._stopped = False
+        # A runner is normally used once, but a leaked reservation from an
+        # aborted call must not make the next run believe the disk is full.
+        with self._space_lock:
+            self._reserved_bytes = 0
+        if self.max_parallel <= 1 or len(plans) <= 1:
+            return self._run_serial(plans)
+        return self._run_parallel(plans)
+
+    def _run_serial(self, plans: list[AcquisitionPlan]) -> RunReport:
+        outcomes: list[_PlanOutcome | None] = [None] * len(plans)
+        stop_reason: str | None = None
+        for index, item in enumerate(plans):
+            if self._stopped:
+                break
+            outcome = self._execute_plan(item)
+            outcomes[index] = outcome
+            stop_reason = self._absorb_outcome(outcome, stop_reason)
+        return self._report(plans, outcomes, stop_reason)
+
+    def _run_parallel(self, plans: list[AcquisitionPlan]) -> RunReport:
+        total = len(plans)
+        workers = min(self.max_parallel, total)
+        outcomes: list[_PlanOutcome | None] = [None] * total
+        stop_reason: str | None = None
+        next_index = 0
+
+        def submit_until_full(
+            pool: ThreadPoolExecutor, futures: dict[Future[_PlanOutcome], int]
+        ) -> None:
+            nonlocal next_index
+            while (
+                next_index < total
+                and len(futures) < workers
+                and not self._stopped
+            ):
+                futures[pool.submit(self._execute_plan, plans[next_index])] = (
+                    next_index
+                )
+                next_index += 1
+
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="jukebox-acquire"
+        ) as pool:
+            futures: dict[Future[_PlanOutcome], int] = {}
+            submit_until_full(pool, futures)
+
+            while futures:
+                done, _ = wait(tuple(futures), return_when=FIRST_COMPLETED)
+                # A batch of completions is unordered; process it in plan
+                # order so the breaker and the report stay reproducible.
+                for future in sorted(done, key=lambda item: futures[item]):
+                    index = futures.pop(future)
+                    outcome = future.result()
+                    outcomes[index] = outcome
+                    stop_reason = self._absorb_outcome(outcome, stop_reason)
+                submit_until_full(pool, futures)
+
+        return self._report(plans, outcomes, stop_reason)
+
+    def _absorb_outcome(
+        self, outcome: _PlanOutcome, stop_reason: str | None
+    ) -> str | None:
+        if outcome.hard:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= self.max_consecutive_failures:
+                self._stopped = True
+                stop_reason = (
+                    f"{self._consecutive_failures} consecutive hard failures"
+                )
+        else:
+            self._consecutive_failures = 0
+        return stop_reason
+
+    def _report(
+        self,
+        plans: Sequence[AcquisitionPlan],
+        outcomes: Sequence[_PlanOutcome | None],
+        stop_reason: str | None,
+    ) -> RunReport:
         completed: list[str] = []
         unmatched: list[str] = []
         failed: list[str] = []
-        self._consecutive_failures = 0
-        self._stopped = False
-        stop_reason: str | None = None
-
-        for item in plans:
-            if self._stopped:
-                break
-            acquisition = self._ensure_rows(item)
-            try:
-                outcome = self._acquire(item, acquisition)
-            except Exception as error:  # noqa: BLE001 - one plan must not abort the run
-                # A programming error should still be visible, but a single
-                # acquisition failure must never corrupt the rest of the queue.
-                log.exception("acquisition %s failed unexpectedly", item.id)
-                reason = f"{REASON_DOWNLOAD}: {type(error).__name__}: {error}"
-                self._finish_remaining(
-                    item, acquisition, list(item.occurrences), reason, hard=True
-                )
-                outcome = _PlanOutcome(
-                    failed=tuple(occ.key for occ in item.occurrences),
-                    hard=True,
-                    state=State.FAILED,
-                    reason=reason,
-                )
-
+        for outcome in outcomes:
+            if outcome is None:
+                continue
             completed.extend(outcome.completed)
             unmatched.extend(outcome.unmatched)
             failed.extend(outcome.failed)
-
-            if outcome.hard:
-                self._consecutive_failures += 1
-                if self._consecutive_failures >= self.max_consecutive_failures:
-                    self._stopped = True
-                    stop_reason = (
-                        f"{self._consecutive_failures} consecutive hard failures"
-                    )
-            else:
-                self._consecutive_failures = 0
-
         return RunReport(
             plans=tuple(plans),
             completed=tuple(completed),
@@ -408,6 +475,51 @@ class AcquisitionRunner:
             failed=tuple(failed),
             stopped=self._stopped,
             reason=stop_reason,
+        )
+
+    def _execute_plan(self, item: AcquisitionPlan) -> _PlanOutcome:
+        """Run one plan, converting any unexpected error into a failure.
+
+        A programming error should still be visible in the log, but a single
+        acquisition failure must never corrupt the rest of the queue or kill a
+        worker thread.
+        """
+
+        try:
+            acquisition = self._ensure_rows(item)
+        except Exception as error:  # noqa: BLE001 - one plan must not abort the run
+            log.exception("preparing acquisition %s failed", item.id)
+            return self._failed_plan(item, acquisition=None, error=error)
+
+        try:
+            return self._acquire(item, acquisition)
+        except Exception as error:  # noqa: BLE001 - one plan must not abort the run
+            log.exception("acquisition %s failed unexpectedly", item.id)
+            return self._failed_plan(item, acquisition=acquisition, error=error)
+
+    def _failed_plan(
+        self,
+        item: AcquisitionPlan,
+        *,
+        acquisition: Acquisition | None,
+        error: BaseException,
+    ) -> _PlanOutcome:
+        reason = f"{REASON_DOWNLOAD}: {type(error).__name__}: {error}"
+        try:
+            self._finish_remaining(
+                item,
+                acquisition or item.acquisition,
+                list(item.occurrences),
+                reason,
+                hard=True,
+            )
+        except Exception:  # noqa: BLE001 - reporting a failure must not raise
+            log.exception("could not record failure for acquisition %s", item.id)
+        return _PlanOutcome(
+            failed=tuple(occurrence.key for occurrence in item.occurrences),
+            hard=True,
+            state=State.FAILED,
+            reason=reason,
         )
 
     # -- setup -----------------------------------------------------------
@@ -474,9 +586,10 @@ class AcquisitionRunner:
         resumed = self._resume_record(acquisition)
         if resumed is not None:
             resumed_release = self._selected_release(acquisition)
-            resumed_outcome = self._process_resumed(
-                item, acquisition, resumed, resumed_release, remaining
-            )
+            with self._release_lock(resumed.info_hash):
+                resumed_outcome = self._process_resumed(
+                    item, acquisition, resumed, resumed_release, remaining
+                )
             completed.extend(
                 occurrence.key for occurrence in resumed_outcome.imported
             )
@@ -518,42 +631,60 @@ class AcquisitionRunner:
             self._emit(
                 "selected", acquisition=acquisition, release=release
             )
-            space_reason = self._preflight(release)
-            if space_reason is not None:
-                self._record_candidate(acquisition, release, reason=space_reason)
-                last_reason = space_reason
-                hard_reason = True
-                continue
+            # Two acquisitions can resolve to the same torrent (a discography
+            # pack, for example).  Serialize them so one cannot delete the
+            # payload while the other is importing it.
+            lock_key = release.info_hash or release_identity(release)
+            with self._release_lock(lock_key):
+                space_reason, reserved = self._reserve_space(release)
+                if space_reason is not None:
+                    self._record_candidate(
+                        acquisition, release, reason=space_reason
+                    )
+                    last_reason = space_reason
+                    hard_reason = True
+                    continue
 
-            download = self._download(item, acquisition, release)
-            if not download.ok:
-                last_reason = download.reason or f"{REASON_DOWNLOAD}: unknown error"
-                hard_reason = True
-                continue
+                try:
+                    download = self._download(item, acquisition, release)
+                    if not download.ok:
+                        last_reason = (
+                            download.reason
+                            or f"{REASON_DOWNLOAD}: unknown error"
+                        )
+                        hard_reason = True
+                        continue
 
-            result = self._import(
-                item, acquisition, download.complete, release, remaining
-            )
-            completed.extend(
-                occurrence.key for occurrence in result.imported
-            )
-            imported_keys = {occurrence.key for occurrence in result.imported}
-            if imported_keys:
-                remaining = [
-                    occurrence
-                    for occurrence in remaining
-                    if occurrence.key not in imported_keys
-                ]
-            if not remaining:
-                self._state(acquisition.id, State.COMPLETE)
-                self._cleanup(download.info_hash)
-                return _PlanOutcome(
-                    completed=tuple(completed), state=State.COMPLETE
-                )
+                    result = self._import(
+                        item, acquisition, download.complete, release, remaining
+                    )
+                    completed.extend(
+                        occurrence.key for occurrence in result.imported
+                    )
+                    imported_keys = {
+                        occurrence.key for occurrence in result.imported
+                    }
+                    if imported_keys:
+                        remaining = [
+                            occurrence
+                            for occurrence in remaining
+                            if occurrence.key not in imported_keys
+                        ]
+                    if not remaining:
+                        self._state(acquisition.id, State.COMPLETE)
+                        self._cleanup(download.info_hash)
+                        return _PlanOutcome(
+                            completed=tuple(completed), state=State.COMPLETE
+                        )
 
-            self._cleanup(download.info_hash)
-            last_reason = result.reason or f"{REASON_IMPORT}: track missing from release"
-            hard_reason = result.hard
+                    self._cleanup(download.info_hash)
+                    last_reason = (
+                        result.reason
+                        or f"{REASON_IMPORT}: track missing from release"
+                    )
+                    hard_reason = result.hard
+                finally:
+                    self._release_space(reserved)
 
         # 4. No candidate satisfied the remaining occurrences.
         if not last_reason:
@@ -632,7 +763,8 @@ class AcquisitionRunner:
         error: str | None = None
 
         for query in search_queries(acquisition):
-            cached = self._cache.get(query)
+            with self._cache_lock:
+                cached = self._cache.get(query)
             if cached is None:
                 try:
                     cached = tuple(self.indexer.search(query))
@@ -644,7 +776,8 @@ class AcquisitionRunner:
                     error = f"{REASON_INDEXER}: {type(failure).__name__}: {failure}"
                     log.warning("search %r failed: %s", query, failure)
                     continue
-                self._cache.put(query, cached)
+                with self._cache_lock:
+                    self._cache.put(query, cached)
             for release in cached:
                 identity = release_identity(release)
                 if identity in seen:
@@ -1042,6 +1175,23 @@ class AcquisitionRunner:
         release: Release | None,
         occurrences: list[WantedOccurrence],
     ) -> _ImportOutcome:
+        # The importer writes a shared destination through a fixed ``.part``
+        # file.  Two imports of the same track would race on that path, so
+        # imports are serialized; downloads still overlap and queue up behind
+        # this lock only once their torrent has finished.
+        with self._import_lock:
+            return self._import_locked(
+                item, acquisition, complete, release, occurrences
+            )
+
+    def _import_locked(
+        self,
+        item: AcquisitionPlan,
+        acquisition: Acquisition,
+        complete: TorrentComplete,
+        release: Release | None,
+        occurrences: list[WantedOccurrence],
+    ) -> _ImportOutcome:
         self._state(acquisition.id, State.IMPORTING)
         self._emit(
             "importing",
@@ -1363,19 +1513,47 @@ class AcquisitionRunner:
             )
         )
 
-    def _preflight(self, release: Release) -> str | None:
+    def _release_lock(self, key: str) -> threading.Lock:
+        """One lock per torrent identity, shared by this run's workers."""
+
+        with self._release_locks_guard:
+            lock = self._release_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._release_locks[key] = lock
+            return lock
+
+    def _reserve_space(self, release: Release) -> tuple[str | None, int]:
+        """Check free space and claim the release's bytes for this run.
+
+        Returning the reserved amount lets the caller release it in a
+        ``finally``.  Without the reservation two parallel preflights would
+        both see the same free bytes and both accept a release that cannot fit
+        beside the other.
+        """
+
         size = release.size
         if not size or size <= 0:
-            return None
-        free = self._free_bytes(self._download_root)
-        if free is None:
-            return None
-        if size > free:
-            return (
-                f"{REASON_NO_SPACE}: release needs {size} bytes,"
-                f" {free} bytes available"
-            )
-        return None
+            return None, 0
+        with self._space_lock:
+            free = self._free_bytes(self._download_root)
+            if free is None:
+                return None, 0
+            available = free - self._reserved_bytes
+            if size > available:
+                return (
+                    f"{REASON_NO_SPACE}: release needs {size} bytes,"
+                    f" {available} bytes available"
+                    f" ({self._reserved_bytes} reserved by other downloads)"
+                ), 0
+            self._reserved_bytes += size
+            return None, size
+
+    def _release_space(self, size: int) -> None:
+        if size <= 0:
+            return
+        with self._space_lock:
+            self._reserved_bytes = max(0, self._reserved_bytes - size)
 
     def _free_bytes(self, path: Path) -> int | None:
         source = self._free_space
@@ -1426,12 +1604,15 @@ class AcquisitionRunner:
         if self.progress is None:
             return
         event = ProgressEvent(kind=kind, **values)
-        try:
-            self.progress(event)
-        except TypeError:
-            # A callback written against an older TUI may expect an event
-            # name plus keyword data instead of one value object.
-            self.progress(kind, **values)
+        # Parallel acquisitions emit from several workers; one callback at a
+        # time keeps CLI lines and TUI state transitions coherent.
+        with self._emit_lock:
+            try:
+                self.progress(event)
+            except TypeError:
+                # A callback written against an older TUI may expect an event
+                # name plus keyword data instead of one value object.
+                self.progress(kind, **values)
 
     def _emit_downloading(
         self,
@@ -1459,6 +1640,7 @@ __all__ = [
     "ImportedTrack",
     "Importer",
     "MAX_CONSECUTIVE_FAILURES",
+    "MAX_PARALLEL",
     "ProgressEvent",
     "RunReport",
 ]

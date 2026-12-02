@@ -8,6 +8,7 @@ backend can substitute their own.
 from jukebox.torrent._planner import AcquisitionPlan, plan
 from jukebox.torrent._acquire import (
     MAX_CONSECUTIVE_FAILURES,
+    MAX_PARALLEL,
     AcquisitionRunner,
     ImportResult,
     ImportedTrack,
@@ -88,6 +89,7 @@ __all__ = [
     "LiveTorznab",
     "MATCH_THRESHOLD",
     "MAX_CONSECUTIVE_FAILURES",
+    "MAX_PARALLEL",
     "ParsedRelease",
     "ProgressEvent",
     "QBittorrentClient",
