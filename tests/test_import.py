@@ -18,14 +18,14 @@ import pytest
 from mutagen.flac import FLAC
 from mutagen.mp3 import MP3
 
-import qobuz_downloader.torrent._import as importer_module
-from qobuz_downloader.domain import Quality, Track
-from qobuz_downloader import tags
-from qobuz_downloader.bytesource import ByteResponse, ByteSource
-from qobuz_downloader.lyrics import LyricsSource
-from qobuz_downloader.naming import Naming
-from qobuz_downloader.queue._model import WantedOccurrence
-from qobuz_downloader.torrent._import import (
+import jukebox.torrent._import as importer_module
+from jukebox.domain import Quality, Track
+from jukebox import tags
+from jukebox.bytesource import ByteResponse, ByteSource
+from jukebox.lyrics import LyricsSource
+from jukebox.naming import Naming
+from jukebox.queue._model import WantedOccurrence
+from jukebox.torrent._import import (
     ImportCancelled,
     ImportOptions,
     ImportStatus,

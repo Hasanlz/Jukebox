@@ -4,8 +4,8 @@ Finds music releases on torrent indexers and imports them into a local
 library. Spotify, Qobuz, Deezer and Tidal URLs supply metadata only; audio
 comes from torrents through qBittorrent.
 
-The Python package and repository slug remain `qobuz-downloader`; the
-console command is also installed as `music-downloader`.
+The Python package and console command are `jukebox`. The repository slug is
+still `qobuz-downloader` on GitHub.
 
 ## Language
 

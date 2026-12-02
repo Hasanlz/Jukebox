@@ -7,10 +7,10 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from qobuz_downloader.domain import Release, Track
-from qobuz_downloader.queue import SqliteQueue
-from qobuz_downloader.queue._model import Acquisition, Candidate, State, WantedOccurrence
-from qobuz_downloader.torrent import (
+from jukebox.domain import Release, Track
+from jukebox.queue import SqliteQueue
+from jukebox.queue._model import Acquisition, Candidate, State, WantedOccurrence
+from jukebox.torrent import (
     ImportOptions,
     ImportResult,
     ImportedTrack,

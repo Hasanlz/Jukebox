@@ -2,14 +2,14 @@
 
 from dataclasses import replace
 
-from qobuz_downloader.domain import Track
-from qobuz_downloader.queue._model import (
+from jukebox.domain import Track
+from jukebox.queue._model import (
     OccurrenceKind,
     State,
     WantedOccurrence,
     grouping_key,
 )
-from qobuz_downloader.torrent import AcquisitionPlan, plan
+from jukebox.torrent import AcquisitionPlan, plan
 
 
 def track(

@@ -4,10 +4,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-import qobuz_downloader.tidal.metadata as tidal_metadata
-from qobuz_downloader.domain import Album
-from qobuz_downloader.intake import collect
-from qobuz_downloader.tidal.metadata import TidalMetadata
+import jukebox.tidal.metadata as tidal_metadata
+from jukebox.domain import Album
+from jukebox.intake import collect
+from jukebox.tidal.metadata import TidalMetadata
 
 FIXTURES = Path(__file__).parent / "fixtures" / "tidal"
 PARTNER_TOKEN = "TPIsV0A9lyiqKl9u"
@@ -340,6 +340,6 @@ def test_metadata_adapter_has_no_login_or_playback_code():
         "_load_cache",
         "_access_token",
         "Authorization",
-        "qobuz_downloader.tidal.live",
+        "jukebox.tidal.live",
     ):
         assert forbidden not in source

@@ -17,7 +17,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static, Switch
 
-from qobuz_downloader.torrent import (
+from jukebox.torrent import (
     AuthenticationError,
     LiveTorznab,
     QBittorrentClient,

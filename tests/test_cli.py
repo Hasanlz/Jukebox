@@ -14,11 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from qobuz_downloader import cli
-from qobuz_downloader.domain import Album, Playlist, Quality, Release, Track
-from qobuz_downloader.intake import AlbumTracks, FakePlatform, IntakeItem
-from qobuz_downloader.queue._model import OccurrenceKind
-from qobuz_downloader.torrent import (
+from jukebox import cli
+from jukebox.domain import Album, Playlist, Quality, Release, Track
+from jukebox.intake import AlbumTracks, FakePlatform, IntakeItem
+from jukebox.queue._model import OccurrenceKind
+from jukebox.torrent import (
     ImportedTrack,
     ImportResult,
     IndexerError,

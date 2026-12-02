@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from qobuz_downloader.intake import (
+from jukebox.intake import (
     Route,
     is_short_url,
     parse_url,

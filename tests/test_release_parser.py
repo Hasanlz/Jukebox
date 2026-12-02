@@ -8,9 +8,9 @@ the negative cases the ticket explicitly calls out.
 
 import pytest
 
-from qobuz_downloader.domain import Album, Quality, Release
-from qobuz_downloader.torrent._match import choose
-from qobuz_downloader.torrent._release import (
+from jukebox.domain import Album, Quality, Release
+from jukebox.torrent._match import choose
+from jukebox.torrent._release import (
     ParsedRelease,
     classify_quality,
     parse_release,

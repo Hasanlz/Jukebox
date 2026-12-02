@@ -10,10 +10,10 @@ import logging
 import httpx
 import pytest
 
-from qobuz_downloader.domain import Track
-from qobuz_downloader.queue import InMemoryQueue, SqliteQueue
-from qobuz_downloader.queue._model import Candidate, WantedOccurrence, release_to_dict
-from qobuz_downloader.torrent import (
+from jukebox.domain import Track
+from jukebox.queue import InMemoryQueue, SqliteQueue
+from jukebox.queue._model import Candidate, WantedOccurrence, release_to_dict
+from jukebox.torrent import (
     DEFAULT_CATEGORIES,
     IndexerError,
     LiveTorznab,
@@ -495,7 +495,7 @@ def test_pasted_endpoint_with_query_is_cleaned_and_key_sent_once():
 
 
 def test_api_key_never_reaches_logs_exceptions_release_or_queue(tmp_path, caplog):
-    caplog.set_level(logging.DEBUG, logger="qobuz_downloader.torrent._indexer")
+    caplog.set_level(logging.DEBUG, logger="jukebox.torrent._indexer")
 
     releases = make_client(feed_handler(PROWLARR_FEED)).search("album")
     assert SECRET not in caplog.text

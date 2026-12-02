@@ -13,9 +13,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from qobuz_downloader.domain import Album, Quality, Release, Track
-from qobuz_downloader.queue._model import Acquisition
-from qobuz_downloader.torrent import (
+from jukebox.domain import Album, Quality, Release, Track
+from jukebox.queue._model import Acquisition
+from jukebox.torrent import (
     MATCH_THRESHOLD,
     CandidateCache,
     choose,
@@ -23,8 +23,8 @@ from qobuz_downloader.torrent import (
     score_track,
     search_queries,
 )
-from qobuz_downloader.torrent._match import REASONS
-from qobuz_downloader.torrent._release import parse_release
+from jukebox.torrent._match import REASONS
+from jukebox.torrent._release import parse_release
 
 # The rejection taxonomy is part of the user-facing contract, so the tests
 # spell it out rather than trusting the module's own constants.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quaver setup wizard — cross-platform installer for music-downloader + TUI.
+"""Quaver setup wizard — cross-platform installer for jukebox + TUI.
 
 Run from anywhere inside a checkout:
 
@@ -278,7 +278,7 @@ def stage_system() -> None:
     good("Python version OK")
     say(f"Repository: {REPO_ROOT}")
     if not (REPO_ROOT / "pyproject.toml").exists() or not (REPO_ROOT / "tui").is_dir():
-        fail("run the wizard from a clone of qobuz-downloader (pyproject.toml + tui/ "
+        fail("run the wizard from a clone of the jukebox repository (pyproject.toml + tui/ "
              "must be next to this script).")
         say("git clone https://github.com/Hasanlz/qobuz-downloader && cd qobuz-downloader && python wizard.py")
         raise SystemExit(1)
@@ -436,7 +436,7 @@ def _connection_snippet() -> str:
         """
         import json, sys
         settings = json.load(sys.stdin)
-        from qobuz_downloader.torrent import (
+        from jukebox.torrent import (
             LiveTorznab,
             QBittorrentClient,
             QBittorrentConfig,
@@ -522,7 +522,7 @@ def summary(settings: dict, venv: Path) -> None:
         note(f"wrote: {item}")
     exe = venv_script(venv, "quaver")
     step(f"start the app:  {exe if os.name == 'nt' else 'quaver'}")
-    step("or use the CLI:  music-downloader URL --dir ~/Music")
+    step("or use the CLI:  jukebox URL --dir ~/Music")
     note(f"library: {settings['download_dir']}")
     note(f"settings: {settings_path()}")
     say("")
@@ -557,7 +557,7 @@ def health_check(venv: Path) -> int:
         good(f"python {sys.version.split()[0]}")
     if venv_python(venv).exists():
         good(f"venv: {venv}")
-        if has_package(venv, "quaver") and has_package(venv, "qobuz_downloader"):
+        if has_package(venv, "quaver") and has_package(venv, "jukebox"):
             good("packages installed")
         else:
             fail("packages missing in venv — re-run wizard.py"); problems += 1
@@ -601,7 +601,7 @@ def main() -> int:
     if args.check:
         return health_check(venv)
 
-    banner("Quaver setup — music-downloader + terminal UI")
+    banner("Quaver setup — jukebox + terminal UI")
     stage_system()
     if args.skip_install:
         installed = venv_python(venv).exists()

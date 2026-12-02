@@ -43,7 +43,7 @@ from support import (  # noqa: E402
     tagged_mp3,
     zip_bytes,
 )
-from qobuz_downloader.queue._model import State  # noqa: E402
+from jukebox.queue._model import State  # noqa: E402
 
 
 def _album_tracks(harness):

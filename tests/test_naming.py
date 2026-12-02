@@ -1,7 +1,7 @@
 import pytest
 
-from qobuz_downloader.domain import Track
-from qobuz_downloader.naming import Naming
+from jukebox.domain import Track
+from jukebox.naming import Naming
 
 
 def make_track(**overrides):

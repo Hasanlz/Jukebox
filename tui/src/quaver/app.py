@@ -1,7 +1,7 @@
 """Quaver — a Textual front end for the torrent acquisition backend.
 
 The TUI is a composition layer: URL intake, queue v2, Torznab search, release
-selection and import all come from :mod:`qobuz_downloader`.  Widgets render
+selection and import all come from :mod:`jukebox`.  Widgets render
 values and forward user intent; they never implement torrent logic of their
 own.
 
@@ -40,25 +40,25 @@ from textual.widgets import (
     TabPane,
 )
 
-from qobuz_downloader.deezer._metadata import DeezerMetadata
-from qobuz_downloader.domain import Album, Quality, Release, Track
-from qobuz_downloader.intake import (
+from jukebox.deezer._metadata import DeezerMetadata
+from jukebox.domain import Album, Quality, Release, Track
+from jukebox.intake import (
     IntakeItem,
     MetadataPlatform,
     collect,
     occurrences_for,
 )
-from qobuz_downloader.lyrics import LrcLib
-from qobuz_downloader.naming import Naming
-from qobuz_downloader.qobuz.metadata import QobuzMetadata
-from qobuz_downloader.queue import SqliteQueue
-from qobuz_downloader.queue._model import (
+from jukebox.lyrics import LrcLib
+from jukebox.naming import Naming
+from jukebox.qobuz.metadata import QobuzMetadata
+from jukebox.queue import SqliteQueue
+from jukebox.queue._model import (
     Acquisition,
     WantedOccurrence,
     release_identity,
 )
-from qobuz_downloader.tidal.metadata import TidalMetadata
-from qobuz_downloader.torrent import (
+from jukebox.tidal.metadata import TidalMetadata
+from jukebox.torrent import (
     ImportOptions,
     IndexerError,
     LibraryImporter,
@@ -70,7 +70,7 @@ from qobuz_downloader.torrent import (
     redact,
     search_queries,
 )
-from qobuz_downloader.torrent._match import CandidateCache, Selection
+from jukebox.torrent._match import CandidateCache, Selection
 
 from .holds import Holds
 from .indexer import ParsedIndexer

@@ -1,7 +1,7 @@
 import httpx
 
-from qobuz_downloader.domain import Track
-from qobuz_downloader.lyrics import FallbackLyrics, NetEase
+from jukebox.domain import Track
+from jukebox.lyrics import FallbackLyrics, NetEase
 
 TRACK = Track(
     id="t1",

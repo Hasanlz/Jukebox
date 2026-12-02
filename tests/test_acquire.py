@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from qobuz_downloader.domain import Quality, Release, Track
-from qobuz_downloader.queue import InMemoryQueue
-from qobuz_downloader.queue._model import State, TorrentRecord, WantedOccurrence
-from qobuz_downloader.torrent import (
+from jukebox.domain import Quality, Release, Track
+from jukebox.queue import InMemoryQueue
+from jukebox.queue._model import State, TorrentRecord, WantedOccurrence
+from jukebox.torrent import (
     AcquisitionRunner,
     ImportedTrack,
     ImportResult,
@@ -29,7 +29,7 @@ from qobuz_downloader.torrent import (
     parse_release,
     plan,
 )
-from qobuz_downloader.torrent._qbittorrent import TorrentSource
+from jukebox.torrent._qbittorrent import TorrentSource
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +340,7 @@ def test_sqlite_refresh_keeps_alternate_album_packs(tmp_path):
     # Alternate albums live in the occurrence's track JSON, not in the
     # acquisitions table. Re-reading the row after a refresh must not drop
     # them, or the run silently searches only the primary album.
-    from qobuz_downloader.queue import SqliteQueue
+    from jukebox.queue import SqliteQueue
 
     wanted_track = replace(
         track("t1", title="New Divide", album="Transformers"),

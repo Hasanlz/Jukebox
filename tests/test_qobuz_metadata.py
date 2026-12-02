@@ -4,9 +4,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-import qobuz_downloader.qobuz._metadata as metadata_module
-from qobuz_downloader.intake import collect
-from qobuz_downloader.qobuz import QobuzMetadata
+import jukebox.qobuz._metadata as metadata_module
+from jukebox.intake import collect
+from jukebox.qobuz import QobuzMetadata
 
 APP_ID = "712109809"
 TOKEN = "anon-token"
@@ -414,7 +414,7 @@ def test_metadata_module_never_imports_streaming_or_reads_environment():
             imported.add(node.module or "")
             imported.update(alias.name for alias in node.names)
 
-    assert "qobuz_downloader.qobuz.live" not in imported
+    assert "jukebox.qobuz.live" not in imported
     assert "stream" not in imported
     assert "qualities" not in imported
     assert "QOBUZ_" not in source

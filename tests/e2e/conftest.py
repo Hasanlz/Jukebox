@@ -35,9 +35,9 @@ from support import (  # noqa: E402
     metadata_tracks,
 )
 
-from qobuz_downloader import cli  # noqa: E402
-from qobuz_downloader.queue import SqliteQueue  # noqa: E402
-from qobuz_downloader.torrent import (  # noqa: E402
+from jukebox import cli  # noqa: E402
+from jukebox.queue import SqliteQueue  # noqa: E402
+from jukebox.torrent import (  # noqa: E402
     LibraryImporter,
     LiveTorznab,
     QBittorrentClient,

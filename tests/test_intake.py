@@ -4,12 +4,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-import qobuz_downloader.intake as intake
-from qobuz_downloader.domain import Album, Artist, Playlist, Track
-from qobuz_downloader.intake import FakePlatform, collect
-from qobuz_downloader.queue import SqliteQueue
-from qobuz_downloader.queue._model import WantedOccurrence, grouping_key
-from qobuz_downloader.text import (
+import jukebox.intake as intake
+from jukebox.domain import Album, Artist, Playlist, Track
+from jukebox.intake import FakePlatform, collect
+from jukebox.queue import SqliteQueue
+from jukebox.queue._model import WantedOccurrence, grouping_key
+from jukebox.text import (
     clean_album,
     clean_title,
     duration_score,
@@ -462,13 +462,13 @@ def test_intake_never_imports_or_calls_streaming_credentials():
         "DEEZER_ARL",
     }
     forbidden_modules = {
-        "qobuz_downloader.stream",
-        "qobuz_downloader.source",
-        "qobuz_downloader.engine",
-        "qobuz_downloader.match",
-        "qobuz_downloader.qobuz",
-        "qobuz_downloader.tidal",
-        "qobuz_downloader.deezer",
+        "jukebox.stream",
+        "jukebox.source",
+        "jukebox.engine",
+        "jukebox.match",
+        "jukebox.qobuz",
+        "jukebox.tidal",
+        "jukebox.deezer",
     }
 
     for path in package.glob("*.py"):

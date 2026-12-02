@@ -1,4 +1,4 @@
-# qobuz-downloader → music-downloader
+# jukebox
 
 Paste a music URL from **Spotify, Qobuz, Deezer or Tidal** — a track, album,
 artist or playlist — and this tool reads its **metadata only**, finds a
@@ -9,9 +9,9 @@ lyrics.
 - **No music subscription, login, token or ARL is required.** The four
   platforms are metadata sources, never download sources.
 - **Torrents only.** Streaming, stream-ripping and DRM removal are gone.
-- The command is installed as both `music-downloader` (new name) and
-  `qobuz-downloader` (kept for compatibility). The Python package and repo
-  slug are unchanged.
+- The command and Python package are `jukebox`. The tool was previously
+  called `qobuz-downloader` and then `music-downloader`; both old commands
+  are gone. The GitHub repository slug is still `qobuz-downloader`.
 
 ## Requirements
 
@@ -74,8 +74,7 @@ work. Nothing reads `QOBUZ_EMAIL`, `QOBUZ_PASSWORD`,
 ## Usage
 
 ```bash
-music-downloader URL [URL ...] [options]
-# qobuz-downloader URL ... is the same command
+jukebox URL [URL ...] [options]
 ```
 
 URLs from all four platforms can be mixed in one command. Omit all URLs to
@@ -97,19 +96,19 @@ Share/short links and locale-prefixed paths are resolved first.
 
 ```bash
 # An album
-music-downloader https://play.qobuz.com/album/0060254746222 --dir ~/Music
+jukebox https://play.qobuz.com/album/0060254746222 --dir ~/Music
 
 # A playlist, in playlist order
-music-downloader https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --dir ~/Music
+jukebox https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --dir ~/Music
 
 # A single track
-music-downloader https://open.qobuz.com/track/25273041 --dir ~/Music
+jukebox https://open.qobuz.com/track/25273041 --dir ~/Music
 
 # Preview what would be selected; no torrent is added and no file is written
-music-downloader https://tidal.com/album/180042924 --dry-run
+jukebox https://tidal.com/album/180042924 --dry-run
 
 # Resume the queue without re-reading any URLs
-music-downloader --dir ~/Music
+jukebox --dir ~/Music
 ```
 
 ### Options
@@ -247,7 +246,8 @@ powershell -c "irm https://raw.githubusercontent.com/Hasanlz/qobuz-downloader/ma
 
 - [`CONTEXT.md`](CONTEXT.md) — domain glossary
 - [`docs/adr/`](docs/adr/) — architecture decisions, including
-  [ADR 0003](docs/adr/0003-torrent-acquisition-backend.md)
+  [ADR 0003](docs/adr/0003-torrent-acquisition-backend.md) and the
+  [rename to jukebox](docs/adr/0004-rename-to-jukebox.md)
 
 ## Disclaimer
 

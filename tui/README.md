@@ -1,7 +1,7 @@
 # Quaver
 
 **Quaver** — a terminal UI for the torrent acquisition backend of
-[qobuz-downloader](https://github.com/Hasanlz/qobuz-downloader).
+[jukebox](https://github.com/Hasanlz/qobuz-downloader).
 
 Paste a Spotify, Qobuz, Deezer or Tidal track/album/artist/playlist URL, preview
 the release a Torznab indexer would pick, queue it, and watch qBittorrent
@@ -47,9 +47,9 @@ Configure the services from **Settings** (`,`).  The values persist in
 and a qBittorrent password).  The screen ends with **Test indexer** and
 **Test qBittorrent** probes; there is no music-platform sign-in.
 
-The CLI is installed as both `music-downloader` and the compatible
-`qobuz-downloader` command.  `.rar`/`.7z` releases additionally need the
-`archives` extra and a system extractor (see the main README).
+The CLI is installed as the `jukebox` command.  `.rar`/`.7z` releases
+additionally need the `archives` extra and a system extractor (see the main
+README).
 
 ## Requirements
 

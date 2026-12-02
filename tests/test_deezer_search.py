@@ -9,9 +9,9 @@ overwrite platform metadata or retry a dead endpoint per track.
 import httpx
 import pytest
 
-from qobuz_downloader.deezer._search import enrich_occurrences
-from qobuz_downloader.domain import Track
-from qobuz_downloader.queue._model import WantedOccurrence
+from jukebox.deezer._search import enrich_occurrences
+from jukebox.domain import Track
+from jukebox.queue._model import WantedOccurrence
 
 
 def track(title="In the End", artist="Linkin Park", album=None, duration=216):

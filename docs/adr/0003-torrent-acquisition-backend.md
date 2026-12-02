@@ -4,7 +4,8 @@ Date: 2026-11-29
 
 ## Status
 
-Accepted
+Accepted, except for the naming decision, which
+[ADR 0004](0004-rename-to-jukebox.md) supersedes.
 
 ## Context
 

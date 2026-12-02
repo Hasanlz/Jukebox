@@ -26,12 +26,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from qobuz_downloader.domain import Album, Artist, Playlist, Track
-from qobuz_downloader import tags
-from qobuz_downloader.bytesource import ByteResponse, ByteSource
-from qobuz_downloader.intake import FakePlatform
-from qobuz_downloader.lyrics import LyricsSource
-from qobuz_downloader.torrent import (
+from jukebox.domain import Album, Artist, Playlist, Track
+from jukebox import tags
+from jukebox.bytesource import ByteResponse, ByteSource
+from jukebox.intake import FakePlatform
+from jukebox.lyrics import LyricsSource
+from jukebox.torrent import (
     info_hash_from_magnet,
     info_hash_from_torrent,
 )
@@ -698,7 +698,7 @@ def _parse_body(
 
 
 def _torrent_name(data: bytes) -> str | None:
-    from qobuz_downloader.torrent._qbittorrent import _torrent_name as name_of
+    from jukebox.torrent._qbittorrent import _torrent_name as name_of
 
     return name_of(data)
 

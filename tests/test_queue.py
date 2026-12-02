@@ -1,5 +1,5 @@
-from qobuz_downloader.domain import Track
-from qobuz_downloader.queue import SqliteQueue
+from jukebox.domain import Track
+from jukebox.queue import SqliteQueue
 
 
 def make_track(track_id="t1"):

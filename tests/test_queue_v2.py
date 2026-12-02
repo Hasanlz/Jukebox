@@ -2,9 +2,9 @@ import sqlite3
 
 import pytest
 
-from qobuz_downloader.domain import Quality, Release, Track
-from qobuz_downloader.queue import InMemoryQueue, SqliteQueue
-from qobuz_downloader.queue._model import (
+from jukebox.domain import Quality, Release, Track
+from jukebox.queue import InMemoryQueue, SqliteQueue
+from jukebox.queue._model import (
     Acquisition,
     Candidate,
     OccurrenceKind,

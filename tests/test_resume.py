@@ -1,7 +1,7 @@
 import pytest
 
-from qobuz_downloader.domain import Track
-from qobuz_downloader.queue import InMemoryQueue, SqliteQueue
+from jukebox.domain import Track
+from jukebox.queue import InMemoryQueue, SqliteQueue
 
 
 def make_track(track_id="t1"):

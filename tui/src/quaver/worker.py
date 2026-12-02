@@ -3,7 +3,7 @@
 The worker owns its own :class:`SqliteQueue` connection (SQLite connections are
 not shared across threads) and composes the torrent backend:
 
-* the runner is :class:`~qobuz_downloader.torrent.AcquisitionRunner`;
+* the runner is :class:`~jukebox.torrent.AcquisitionRunner`;
 * the indexer, torrent client and importer are injected, so tests and a future
   client can run the whole loop offline;
 * :class:`RunControls` is the small control seam the UI uses to pause
@@ -25,10 +25,10 @@ from typing import Any
 
 from textual.message import Message
 
-from qobuz_downloader.domain import Quality, Release
-from qobuz_downloader.queue import SqliteQueue
-from qobuz_downloader.queue._model import Acquisition, State, WantedOccurrence
-from qobuz_downloader.torrent import (
+from jukebox.domain import Quality, Release
+from jukebox.queue import SqliteQueue
+from jukebox.queue._model import Acquisition, State, WantedOccurrence
+from jukebox.torrent import (
     AcquisitionRunner,
     ImportOptions,
     ProgressEvent,
@@ -37,7 +37,7 @@ from qobuz_downloader.torrent import (
     TorrentFailureReason,
     TorrentState,
 )
-from qobuz_downloader.torrent._planner import AcquisitionPlan, plan
+from jukebox.torrent._planner import AcquisitionPlan, plan
 
 from .indexer import ParsedIndexer
 
@@ -669,7 +669,7 @@ class AcquisitionWorker(threading.Thread):
         importer: Any,
         progress: Callable[[ProgressEvent], None],
     ) -> AcquisitionRunner:
-        from qobuz_downloader.torrent import choose
+        from jukebox.torrent import choose
 
         return AcquisitionRunner(
             indexer,

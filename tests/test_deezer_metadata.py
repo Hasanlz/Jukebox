@@ -14,10 +14,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-import qobuz_downloader.deezer._metadata as metadata_module
-from qobuz_downloader.deezer._metadata import DeezerMetadata, DeezerMetadataError
-from qobuz_downloader.domain import Album, Artist, Playlist, Track
-from qobuz_downloader.intake import collect
+import jukebox.deezer._metadata as metadata_module
+from jukebox.deezer._metadata import DeezerMetadata, DeezerMetadataError
+from jukebox.domain import Album, Artist, Playlist, Track
+from jukebox.intake import collect
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deezer"
 
@@ -338,9 +338,9 @@ def test_metadata_modules_import_no_streaming_or_credentials():
         "Crypto",
         "Crypto.Cipher",
         "Crypto.Cipher.Blowfish",
-        "qobuz_downloader.deezer.live",
-        "qobuz_downloader.engine",
-        "qobuz_downloader.source",
+        "jukebox.deezer.live",
+        "jukebox.engine",
+        "jukebox.source",
     }
 
     for name in ("_metadata.py", "_pagination.py"):

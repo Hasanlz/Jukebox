@@ -1,7 +1,7 @@
 import httpx
 
-from qobuz_downloader.domain import Track
-from qobuz_downloader.lyrics import LrcLib
+from jukebox.domain import Track
+from jukebox.lyrics import LrcLib
 
 TRACK = Track(
     id="t1",

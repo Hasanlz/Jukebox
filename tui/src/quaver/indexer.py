@@ -10,8 +10,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from qobuz_downloader.domain import Release
-from qobuz_downloader.torrent import parse_release
+from jukebox.domain import Release
+from jukebox.torrent import parse_release
 
 
 class ParsedIndexer:

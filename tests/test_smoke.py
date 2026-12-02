@@ -1,10 +1,10 @@
-import qobuz_downloader
-from qobuz_downloader.domain import Quality, Track, renumber
-from qobuz_downloader.queue import InMemoryQueue
+import jukebox
+from jukebox.domain import Quality, Track, renumber
+from jukebox.queue import InMemoryQueue
 
 
 def test_version():
-    assert qobuz_downloader.__version__ == "0.2.0"
+    assert jukebox.__version__ == "0.3.0"
 
 
 def test_quality_ladder_is_ordered():

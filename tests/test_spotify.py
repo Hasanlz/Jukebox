@@ -4,8 +4,8 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from qobuz_downloader.intake import collect
-from qobuz_downloader.spotify import (
+from jukebox.intake import collect
+from jukebox.spotify import (
     EmbedSpotify,
     SpotifyCredentialsError,
     SpotifyWeb,

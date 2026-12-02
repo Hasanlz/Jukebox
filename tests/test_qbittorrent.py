@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from qobuz_downloader.torrent import (
+from jukebox.torrent import (
     AuthenticationError,
     QBittorrentClient,
     QBittorrentConfig,
@@ -37,7 +37,7 @@ from qobuz_downloader.torrent import (
     map_torrent_state,
     normalize_info_hash,
 )
-from qobuz_downloader.torrent._qbittorrent import _torrent_name
+from jukebox.torrent._qbittorrent import _torrent_name
 
 PASSWORD = "correct-horse-battery-staple"
 SESSION_TOKEN = "sid-secret-token-1"

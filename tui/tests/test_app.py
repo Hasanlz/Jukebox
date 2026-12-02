@@ -9,11 +9,11 @@ from pathlib import Path
 
 from textual.widgets import DataTable, Input, Select
 
-from qobuz_downloader.domain import Album, Quality, Release, Track
-from qobuz_downloader.intake import FakePlatform
-from qobuz_downloader.queue import SqliteQueue
-from qobuz_downloader.queue._model import State, WantedOccurrence
-from qobuz_downloader.torrent import (
+from jukebox.domain import Album, Quality, Release, Track
+from jukebox.intake import FakePlatform
+from jukebox.queue import SqliteQueue
+from jukebox.queue._model import State, WantedOccurrence
+from jukebox.torrent import (
     ImportResult,
     ImportedTrack,
     TorrentComplete,
