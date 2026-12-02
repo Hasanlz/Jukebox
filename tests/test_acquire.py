@@ -336,6 +336,32 @@ def test_one_album_pack_satisfies_ten_tracks_and_is_downloaded_once():
     assert client.removed and client.removed[0][1] is True
 
 
+def test_sqlite_refresh_keeps_alternate_album_packs(tmp_path):
+    # Alternate albums live in the occurrence's track JSON, not in the
+    # acquisitions table. Re-reading the row after a refresh must not drop
+    # them, or the run silently searches only the primary album.
+    from qobuz_downloader.queue import SqliteQueue
+
+    wanted_track = replace(
+        track("t1", title="New Divide", album="Transformers"),
+        alternate_albums=("Papercuts",),
+    )
+    occurrence = WantedOccurrence.direct(wanted_track)
+    queue = SqliteQueue(tmp_path / "queue.sqlite3")
+    queue.add_occurrences([occurrence])
+    plans = plan(queue.occurrences())
+    instance = runner(
+        indexer=FakeIndexer(),
+        client=FakeClient(),
+        importer=FakeImporter(),
+        queue=queue,
+    )
+
+    acquisition = instance._ensure_rows(plans[0])
+
+    assert acquisition.alternate_albums == ("Papercuts",)
+
+
 def test_two_playlists_share_one_album_download():
     first = WantedOccurrence.playlist_entry(
         track("t1", title="One", number=1),

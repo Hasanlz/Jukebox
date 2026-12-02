@@ -440,7 +440,16 @@ class AcquisitionRunner:
         ]
         if missing:
             self.queue.add_occurrences(missing)
-        return self._refresh_acquisition(acquisition.id)
+        persisted = self._refresh_acquisition(acquisition.id)
+        # Alternate albums are part of the occurrence's track metadata, not
+        # a column of the acquisition row: re-reading the row would drop
+        # them, and the run would only search the primary album.
+        if item.acquisition.alternate_albums:
+            persisted = replace(
+                persisted,
+                alternate_albums=item.acquisition.alternate_albums,
+            )
+        return persisted
 
     def _refresh_acquisition(self, identifier: str) -> Acquisition:
         return self.queue.acquisition(identifier) or self.queue.upsert_acquisition(
