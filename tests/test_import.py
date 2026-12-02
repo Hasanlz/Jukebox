@@ -205,6 +205,58 @@ def test_single_track_imports_tags_names_and_lyrics(tmp_path):
     assert report.ok
 
 
+def test_a_hires_file_replaces_a_cd_file_at_the_same_path(tmp_path):
+    track = make_track(1, title="Song", duration_seconds=180)
+    write_flac(tmp_path / "cd" / "01 - Song.flac", track, bit_depth=16)
+    first = make_importer(tmp_path).import_completed(
+        tmp_path / "cd", occurrences=wanted(track)
+    )
+    assert first.tracks[0].status is ImportStatus.IMPORTED
+    path = first.tracks[0].path
+
+    write_flac(
+        tmp_path / "hires" / "01 - Song.flac",
+        track,
+        sample_rate=96_000,
+        bit_depth=24,
+    )
+    second = make_importer(tmp_path).import_completed(
+        tmp_path / "hires", occurrences=wanted(track), quality=Quality.HIRES_192
+    )
+
+    item = second.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path == path
+    probed = importer_module._probe(path)
+    assert probed.sample_rate == 96_000
+    assert probed.bits_per_sample == 24
+
+
+def test_a_worse_file_never_replaces_a_better_one(tmp_path):
+    track = make_track(1, title="Song", duration_seconds=180)
+    write_flac(
+        tmp_path / "hires" / "01 - Song.flac",
+        track,
+        sample_rate=96_000,
+        bit_depth=24,
+    )
+    first = make_importer(tmp_path).import_completed(
+        tmp_path / "hires", occurrences=wanted(track), quality=Quality.HIRES_192
+    )
+    assert first.tracks[0].status is ImportStatus.IMPORTED
+
+    write_flac(tmp_path / "cd" / "01 - Song.flac", track, bit_depth=16)
+    second = make_importer(tmp_path).import_completed(
+        tmp_path / "cd", occurrences=wanted(track), quality=Quality.HIRES_192
+    )
+
+    item = second.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "refusing to overwrite" in (item.reason or "")
+    probed = importer_module._probe(first.tracks[0].path)
+    assert probed.bits_per_sample == 24
+
+
 def test_playlist_entry_is_named_by_its_playlist_position(tmp_path):
     # The same recording lives on many albums; in a playlist folder the file
     # is numbered by its playlist position, while the tags still describe the

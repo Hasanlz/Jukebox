@@ -1653,14 +1653,27 @@ class LibraryImporter:
                     fell_back=fell_back,
                     source=candidate.path,
                 )
-            return _Outcome(
-                ImportStatus.FAILED,
-                path=path,
-                quality=info.quality,
-                fell_back=fell_back,
-                reason=f"refusing to overwrite a different existing file: {path}",
-                source=candidate.path,
+            # A different file already occupies the name.  Replacing it is
+            # safe only when the new audio is strictly better: this is the
+            # upgrade path (a CD copy replaced by the hi-res one), not a
+            # silent overwrite of better audio with worse.
+            upgrade = (
+                existing is not None
+                and existing.quality is not None
+                and info.quality > existing.quality
             )
+            if not upgrade:
+                return _Outcome(
+                    ImportStatus.FAILED,
+                    path=path,
+                    quality=info.quality,
+                    fell_back=fell_back,
+                    reason=(
+                        "refusing to overwrite a different existing file:"
+                        f" {path}"
+                    ),
+                    source=candidate.path,
+                )
 
         partial = path.with_name(path.name + ".part")
         try:
