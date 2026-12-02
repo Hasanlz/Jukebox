@@ -118,6 +118,8 @@ class FakeQBittorrent:
         self.torrent_payload: bytes | None = None
         self.magnet_redirect: str | None = None
         self.add_ack_json: dict[str, object] | None = None
+        self.duplicate_conflict = False
+        self.file_priorities: list[tuple[str, str, str]] = []
         self.indexer_key = INDEXER_KEY
         self.login_calls = 0
         self.banned = False
@@ -403,6 +405,12 @@ class FakeQBittorrent:
             self.categories[category] = {"name": category, "savePath": save_path}
             self._send(handler, 200, "Ok.")
             return
+        if path == "/api/v2/torrents/filePrio":
+            self.file_priorities.append(
+                (fields.get("hash", ""), fields.get("id", ""), fields.get("priority", ""))
+            )
+            self._send(handler, 200, "Ok.")
+            return
         if path == "/api/v2/torrents/delete":
             info_hash = fields.get("hashes", "")
             delete_files = fields.get("deleteFiles") == "true"
@@ -466,6 +474,9 @@ class FakeQBittorrent:
             if info_hash is None:
                 self._send(handler, 415, "Torrent file is not valid")
                 return
+            if self.duplicate_conflict and info_hash in self.torrents:
+                self._send(handler, 409, "Conflict")
+                return
             self.add_torrent(
                 info_hash,
                 name,
@@ -496,6 +507,9 @@ class FakeQBittorrent:
             info_hash, name = self.url_torrents.get(
                 url, (hashlib.sha1(url.encode()).hexdigest(), "URL Album")
             )
+            if self.duplicate_conflict and info_hash in self.torrents:
+                self._send(handler, 409, "Conflict")
+                return
         else:
             self._send(handler, 400, "Bad Request")
             return
@@ -914,6 +928,37 @@ def test_add_rejects_a_deeply_nested_torrent_file_without_recursing(fake):
 
     assert "info hash" in str(caught.value)
     assert not fake.uploaded_torrents
+
+
+def test_add_adopts_a_torrent_that_is_already_in_the_session(fake):
+    data = torrent_bytes("Dup Album")
+    info_hash = torrent_hash(data)
+    fake.add_torrent(info_hash, "Dup Album")
+    fake.duplicate_conflict = True
+
+    instance = QBittorrentClient(config(fake))
+    try:
+        handle = instance.add(TorrentSource.torrent_file(data))
+    finally:
+        instance.close()
+
+    assert handle.info_hash == info_hash
+
+
+def test_set_file_priorities_groups_indexes_by_priority(fake):
+    info_hash = "a" * 40
+    instance = QBittorrentClient(config(fake))
+    try:
+        instance.set_file_priorities(info_hash, {0: 0, 2: 0, 1: 1, 3: 1})
+    finally:
+        instance.close()
+
+    assert sorted(fake.file_priorities) == sorted(
+        [
+            (info_hash, "0|2", "0"),
+            (info_hash, "1|3", "1"),
+        ]
+    )
 
 
 def test_add_accepts_the_qbittorrent_5_json_acknowledgement(fake):

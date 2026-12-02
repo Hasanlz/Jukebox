@@ -805,7 +805,8 @@ class QBittorrentClient:
 
         if source.kind is TorrentSourceKind.MAGNET:
             info_hash = info_hash or info_hash_from_magnet(source.value)
-            self._add_request(
+            self._add_or_adopt(
+                info_hash,
                 urls=source.value,
                 save_path=save,
                 category=chosen_category,
@@ -827,7 +828,8 @@ class QBittorrentClient:
                     # meta-search indexers) with a redirect to ``magnet:``.
                     # That is a usable source, not a failed download.
                     info_hash = info_hash or payload.info_hash
-                    self._add_request(
+                    self._add_or_adopt(
+                        info_hash,
                         urls=payload.magnet,
                         save_path=save,
                         category=chosen_category,
@@ -839,7 +841,8 @@ class QBittorrentClient:
                     data = payload.data or b""
                     info_hash = info_hash or info_hash_from_torrent(data)
                     name = name or _torrent_name(data)
-                    self._add_request(
+                    self._add_or_adopt(
+                        info_hash,
                         torrent=(_torrent_filename(name), data),
                         save_path=save,
                         category=chosen_category,
@@ -848,7 +851,8 @@ class QBittorrentClient:
                         first_last_piece_prio=first_last_piece_prio,
                     )
             else:
-                self._add_request(
+                self._add_or_adopt(
+                    info_hash,
                     urls=source.value,
                     save_path=save,
                     category=chosen_category,
@@ -865,7 +869,8 @@ class QBittorrentClient:
             name = name or _torrent_name(data)
             if info_hash is None:
                 raise QBittorrentError("could not derive an info hash from the torrent file")
-            self._add_request(
+            self._add_or_adopt(
+                info_hash,
                 torrent=(_torrent_filename(name), data),
                 save_path=save,
                 category=chosen_category,
@@ -944,6 +949,30 @@ class QBittorrentClient:
             for item in payloads
             if isinstance(item, dict)
         ]
+
+    def set_file_priorities(
+        self, info_hash: str, priorities: Mapping[int, int]
+    ) -> None:
+        """Download only the files whose priority is non-zero.
+
+        qBittorrent accepts a pipe-separated list of file indexes per
+        priority.  Priority 0 marks a file as do-not-download; 1 is normal.
+        """
+
+        normalized = _require_hash(info_hash)
+        grouped: dict[int, list[int]] = {}
+        for index, priority in priorities.items():
+            grouped.setdefault(int(priority), []).append(int(index))
+        for priority, indexes in grouped.items():
+            self._request(
+                "POST",
+                "/api/v2/torrents/filePrio",
+                data={
+                    "hash": normalized,
+                    "id": "|".join(str(index) for index in sorted(indexes)),
+                    "priority": str(priority),
+                },
+            )
 
     def remove(self, info_hash: str, *, delete_files: bool = False) -> None:
         """Remove the torrent, or leave it seeding when ``delete_files`` is false.
@@ -1144,6 +1173,20 @@ class QBittorrentClient:
             _register_secret(cookie)
 
     # -- add helpers -----------------------------------------------------
+    def _add_or_adopt(self, info_hash: str | None, **kwargs: Any) -> None:
+        response = self._add_request(**kwargs)
+        if response.status_code != 409:
+            return
+        # The torrent is already in the session.  Adopting it keeps the run
+        # working (resume, or a torrent another client added) instead of
+        # failing the candidate and falling back to a worse release.
+        if info_hash is not None and self.status(info_hash) is not None:
+            return
+        raise QBittorrentError(
+            "qBittorrent rejected the add-torrent request:"
+            " already in the session"
+        )
+
     def _add_request(
         self,
         *,
@@ -1176,8 +1219,17 @@ class QBittorrentClient:
         else:
             raise ValueError("add needs either a URL/magnet or torrent bytes")
         response = self._request(
-            "POST", "/api/v2/torrents/add", data=form, files=files
+            "POST",
+            "/api/v2/torrents/add",
+            data=form,
+            files=files,
+            allow_status={409},
         )
+        if response.status_code == 409:
+            # Already in the session (another client, a previous run, or the
+            # same magnet added twice).  The caller decides whether that is
+            # an adoption or a failure.
+            return response
         # qBittorrent 4.x answers a plain "Ok."; 5.x answers JSON such as
         # {"added_torrent_ids": [...], "success_count": 1, "failure_count": 0}.
         # Treating that JSON as a rejection made a successful add look failed,

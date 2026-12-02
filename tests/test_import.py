@@ -31,6 +31,7 @@ from qobuz_downloader.torrent._import import (
     LibraryImporter,
     classify_flac,
     classify_mp3,
+    pack_files_for_tracks,
 )
 
 
@@ -232,6 +233,31 @@ def test_playlist_entry_is_named_by_its_playlist_position(tmp_path):
 # ---------------------------------------------------------------------------
 # Album packs, extras and scene junk
 # ---------------------------------------------------------------------------
+
+
+def test_pack_files_for_tracks_selects_only_the_wanted_audio():
+    files = ["01 - One.flac", "02 - Two.flac", "cover.jpg", "release.nfo"]
+
+    selected = pack_files_for_tracks(files, [make_track(2, title="Two")])
+
+    assert selected == [1]
+
+
+def test_an_unmatched_track_downloads_the_whole_pack():
+    # No tag can be read before download; if the names do not identify the
+    # track, skipping files would lose it.
+    files = ["01 - One.flac", "02 - Two.flac"]
+    stranger = Track(id="z", title="Completely Different", artist="Nobody")
+
+    assert pack_files_for_tracks(files, [stranger]) is None
+
+
+def test_ambiguous_filenames_download_the_whole_pack():
+    # The same track number and title on two discs: without tags there is no
+    # way to tell which file is the wanted recording.
+    files = ["CD1/02 - Two.flac", "CD2/02 - Two.flac"]
+
+    assert pack_files_for_tracks(files, [make_track(2, title="Two")]) is None
 
 
 def test_album_pack_imports_wanted_subset_and_ignores_junk(tmp_path):

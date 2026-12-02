@@ -555,6 +555,70 @@ class _Candidate:
         return None if self.info is None else self.info.format
 
 
+#: A filename must score at least this well against a wanted track before the
+#: rest of an album pack is skipped; anything less downloads the whole pack
+#: so tags can still decide the match.
+SELECT_FILE_THRESHOLD = 0.65
+#: If two files score this close to a wanted track, the name is not decisive.
+SELECT_FILE_MARGIN = 0.15
+
+
+def pack_files_for_tracks(
+    files: Sequence[str],
+    tracks: Sequence[Track],
+    *,
+    threshold: float = SELECT_FILE_THRESHOLD,
+    margin: float = SELECT_FILE_MARGIN,
+) -> list[int] | None:
+    """Indexes of the files that carry the wanted tracks, or ``None``.
+
+    ``None`` means "do not skip anything": a pack whose filenames cannot be
+    matched confidently (no tags are readable before download) must be
+    fetched whole, or the import would miss the track.
+    """
+
+    candidates: list[tuple[int, _Candidate]] = []
+    for index, name in enumerate(files):
+        path = Path(name)
+        if path.suffix.lower() not in AUDIO_EXTENSIONS:
+            continue
+        parsed = _parse_filename(path)
+        candidates.append(
+            (
+                index,
+                _Candidate(
+                    path=path,
+                    origin=path,
+                    title=parsed["title"],
+                    artist=parsed["artist"],
+                    album=parsed["album"],
+                    track_number=parsed["track_number"],
+                    disc_number=parsed["disc_number"],
+                ),
+            )
+        )
+    if not candidates:
+        return None
+
+    chosen: set[int] = set()
+    for track in tracks:
+        ranked = sorted(
+            ((_score(track, candidate), index) for index, candidate in candidates),
+            key=lambda pair: (-pair[0], pair[1]),
+        )
+        best_score, best_index = ranked[0]
+        if best_score < threshold:
+            return None
+        if (
+            len(ranked) > 1
+            and ranked[1][0] >= threshold
+            and best_score - ranked[1][0] < margin
+        ):
+            return None
+        chosen.add(best_index)
+    return sorted(chosen)
+
+
 def _candidate(path: Path, origin: Path) -> _Candidate:
     filename = _parse_filename(path)
     try:

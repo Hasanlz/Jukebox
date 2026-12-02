@@ -779,6 +779,8 @@ class AcquisitionRunner:
                 self._emit_downloading(
                     acquisition, info_hash or acquisition.id, release
                 )
+                if info_hash:
+                    self._prioritize_files(info_hash, item.occurrences)
 
             if not info_hash:
                 last_reason = f"{REASON_DOWNLOAD}: torrent hash could not be determined"
@@ -844,6 +846,57 @@ class AcquisitionRunner:
                 info_hash=info_hash,
             )
         return None
+
+    def _prioritize_files(
+        self, info_hash: str, occurrences: Sequence[WantedOccurrence]
+    ) -> None:
+        """Download only the files the wanted tracks need, when names are clear.
+
+        An album pack is often ten times the size of the one track that was
+        asked for.  qBittorrent can skip files that are not needed; if the
+        filenames cannot be matched confidently, everything is downloaded so
+        tags still decide the match at import time.
+        """
+
+        setter = getattr(self.client, "set_file_priorities", None)
+        lister = getattr(self.client, "files", None)
+        if setter is None or lister is None:
+            return
+
+        files: list[Any] = []
+        deadline = time.monotonic() + 60.0
+        while not files and time.monotonic() < deadline:
+            try:
+                files = list(lister(info_hash))
+            except Exception:  # noqa: BLE001 - optional optimisation
+                return
+            if files:
+                break
+            self._sleep(1.0)
+        if not files:
+            return
+
+        from qobuz_downloader.torrent._import import pack_files_for_tracks
+
+        tracks: list[Any] = []
+        seen: set[tuple[str, str]] = set()
+        for occurrence in occurrences:
+            track = occurrence.track
+            key = (track.title, track.artist)
+            if key in seen:
+                continue
+            seen.add(key)
+            tracks.append(track)
+        chosen = pack_files_for_tracks([str(item.name) for item in files], tracks)
+        if not chosen:
+            return
+        priorities = {index: 0 for index in range(len(files))}
+        for index in chosen:
+            priorities[index] = 1
+        try:
+            setter(info_hash, priorities)
+        except Exception:  # noqa: BLE001 - optional optimisation
+            log.debug("could not set file priorities for %s", info_hash)
 
     def _authenticated(self, url: str | None) -> str | None:
         """Restore the indexer API key a release URL was redacted with.
