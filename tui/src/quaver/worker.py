@@ -238,14 +238,17 @@ class RunControls:
             return self._should_pause_locked(info_hash)
 
     def cancel_import(self) -> bool:
-        """True between files when this acquisition's hold/pause/stop applies."""
+        """True between files when this acquisition's hold/pause/stop applies.
+
+        A hold loaded from the sidecar store after a restart has no owner yet.
+        It keeps its occurrence out of planning, but it must not be read as a
+        hold on whichever acquisition happens to be active: that would cancel
+        every import in the queue.
+        """
         with self._lock:
             if self._stop.is_set() or self._paused.is_set():
                 return True
-            return any(
-                owner is None or owner == self._active_acquisition
-                for owner in self._held.values()
-            )
+            return self.is_held_acquisition(self._active_acquisition)
 
     def _should_pause_locked(self, info_hash: str | None) -> bool:
         if self._stop.is_set() or self._paused.is_set():
