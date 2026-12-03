@@ -120,6 +120,7 @@ _GLYPHS = {
     "pending": "·",
     "held": "⏸",
     "searching": "⌕",
+    "selected": "☑",
     "downloading": "⬇",
     "importing": "⇩",
     "complete": "✔",
@@ -426,6 +427,7 @@ class MainScreen(Screen):
         self._row_owner: dict[str, str | None] = {}
         self._row_acquisition: dict[str, str] = {}
         self._acq_rows: dict[str, str] = {}
+        self._acq_states: dict[str, str] = {}
         self._row_states: dict[str, str] = {}
         self._row_progress: dict[str, float | None] = {}
         self._row_speed: dict[str, int | None] = {}
@@ -602,6 +604,7 @@ class MainScreen(Screen):
         self._row_owner.clear()
         self._row_acquisition.clear()
         self._acq_rows.clear()
+        self._acq_states.clear()
         self._row_states.clear()
         self._row_progress.clear()
         self._row_speed.clear()
@@ -768,8 +771,13 @@ class MainScreen(Screen):
                 row = self._acq_rows.get(acquisition.id)
             if row is not None:
                 if kind in {"searching", "selected", "downloading", "importing"}:
+                    self._acq_states[acquisition.id] = kind
                     self._row_states[row] = kind
                     self._set_cell(row, 0, _GLYPHS.get(kind, kind))
+                elif kind in {"failed", "unmatched"}:
+                    # These terminate the acquisition; do not let an earlier
+                    # active state mask the failure when the header refreshes.
+                    self._acq_states.pop(acquisition.id, None)
                 if event.release is not None:
                     self._releases[acquisition.id] = event.release
                     self._set_cell(row, 7, _release_label(event.release))
@@ -844,10 +852,16 @@ class MainScreen(Screen):
             if key.startswith("occ:")
             and self._row_acquisition.get(key) == acquisition_id
         ]
-        if not states:
+        active = self._acq_states.get(acquisition_id)
+        if not states and active is None:
             return
-        if all(state == "complete" for state in states):
+        if states and all(state == "complete" for state in states):
             state = "complete"
+        elif active in {"searching", "selected", "downloading", "importing"}:
+            # Acquisition-level events carry the real work state.  Occurrence
+            # rows only report terminal outcomes, so they must not pull the
+            # header back to pending while download/import is in progress.
+            state = active
         elif any(state == "importing" for state in states):
             state = "importing"
         elif any(state in {"downloading", "searching"} for state in states):
@@ -864,6 +878,8 @@ class MainScreen(Screen):
             state = "held"
         else:
             state = "pending"
+        if state in {"complete", "failed", "unmatched"}:
+            self._acq_states.pop(acquisition_id, None)
         self._row_states[row] = state
         self._set_cell(row, 0, _GLYPHS.get(state, state))
         if state == "complete":
@@ -903,7 +919,7 @@ class MainScreen(Screen):
                     acq_id
                     for acq_id, row in self._acq_rows.items()
                     if self._row_states.get(row)
-                    in {"searching", "downloading", "importing"}
+                    in {"searching", "selected", "downloading", "importing"}
                 ),
                 None,
             )
