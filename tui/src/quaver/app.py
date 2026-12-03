@@ -1231,6 +1231,11 @@ class MainScreen(Screen):
         widget = input_widget or self.query_one("#url", Input)
         url = widget.value.strip()
         if not url:
+            # Find clears the input after showing a preview.  Download (or
+            # Enter in the now-empty box) should queue that visible preview
+            # instead of silently doing nothing.
+            if self._preview_url and self._preview_occurrences:
+                self._queue_occurrences(self._preview_occurrences, self._preview_url)
             return
         widget.value = ""
         if url == self._preview_url and self._preview_occurrences:
