@@ -19,6 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from rich.markup import escape
+from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -127,6 +129,11 @@ _GLYPHS = {
     "failed": "✘",
     "unmatched": "?",
 }
+
+
+def _literal(value: str) -> Text:
+    """Render external text as-is instead of parsing it as Rich markup."""
+    return Text(str(value))
 
 
 def _quality(name: str) -> Quality:
@@ -659,14 +666,17 @@ class MainScreen(Screen):
         self._row_states[key] = state
         self._queue_table.add_row(
             _GLYPHS.get(state, state),
-            acquisition.artist,
-            acquisition.title,
-            acquisition.album or "",
+            _literal(acquisition.artist),
+            _literal(acquisition.title),
+            _literal(acquisition.album or ""),
             "",
             "",
             "",
-            _release_label(acquisition.selected),
-            acquisition.reason or f"{acquisition.kind} · {acquisition.attempts} attempt(s)",
+            _literal(_release_label(acquisition.selected)),
+            _literal(
+                acquisition.reason
+                or f"{acquisition.kind} · {acquisition.attempts} attempt(s)"
+            ),
             key=key,
         )
 
@@ -682,14 +692,14 @@ class MainScreen(Screen):
         self._row_states[key] = state
         self._queue_table.add_row(
             _GLYPHS.get(state, state),
-            occurrence.track.artist,
-            f"  ↳ {occurrence.track.title}",
-            occurrence.track.album or "",
+            _literal(occurrence.track.artist),
+            _literal(f"  ↳ {occurrence.track.title}"),
+            _literal(occurrence.track.album or ""),
             "",
             "",
             "",
             "",
-            occurrence.reason or occurrence.imported_path or "",
+            _literal(occurrence.reason or occurrence.imported_path or ""),
             key=key,
         )
 
@@ -697,7 +707,7 @@ class MainScreen(Screen):
         if self._queue_table is None:
             return
         try:
-            self._queue_table.update_cell(row_key, self._cols[index], value)
+            self._queue_table.update_cell(row_key, self._cols[index], _literal(value))
         except Exception:
             pass  # the table was rebuilt between an asynchronous event
 
@@ -728,7 +738,8 @@ class MainScreen(Screen):
         log = self._widget("#log", RichLog)
         if log is None:
             return
-        log.write(f"[red]{text}[/red]" if error else text)
+        body = escape(str(text))
+        log.write(f"[red]{body}[/red]" if error else body)
 
     # -- worker events ---------------------------------------------------
 
@@ -754,7 +765,7 @@ class MainScreen(Screen):
             self._set_paused(self._worker.is_paused() if self._worker else False)
         elif kind == "error":
             self.log_line(event.text, error=True)
-            self.notify(event.text, severity="error")
+            self.notify(event.text, severity="error", markup=False)
 
     def _handle_progress(self, progress) -> None:
         event = progress
@@ -815,7 +826,11 @@ class MainScreen(Screen):
         if kind == "searching":
             now = self._widget("#now", Static)
             if now is not None and acquisition is not None:
-                now.update(f"searching: {acquisition.artist} — {acquisition.title}")
+                now.update(
+                    _literal(
+                        f"searching: {acquisition.artist} — {acquisition.title}"
+                    )
+                )
         elif kind == "downloading" and event.progress is not None:
             bar = self._widget("#progress", ProgressBar)
             if bar is not None:
@@ -824,8 +839,11 @@ class MainScreen(Screen):
             if now is not None and acquisition is not None:
                 speed = _human_speed(event.speed)
                 now.update(
-                    f"downloading: {acquisition.artist} — {acquisition.title}"
-                    f" {event.progress:.0%}" + (f" ({speed})" if speed else "")
+                    _literal(
+                        f"downloading: {acquisition.artist} — {acquisition.title}"
+                        f" {event.progress:.0%}"
+                        + (f" ({speed})" if speed else "")
+                    )
                 )
         elif kind == "importing":
             bar = self._widget("#progress", ProgressBar)
@@ -833,7 +851,11 @@ class MainScreen(Screen):
                 bar.update(progress=0, total=None)
             now = self._widget("#now", Static)
             if now is not None and acquisition is not None:
-                now.update(f"importing: {acquisition.artist} — {acquisition.title}")
+                now.update(
+                    _literal(
+                        f"importing: {acquisition.artist} — {acquisition.title}"
+                    )
+                )
 
     def _refresh_acquisition_state(self, acquisition_id: str) -> None:
         row = self._acq_rows.get(acquisition_id)
@@ -981,7 +1003,7 @@ class MainScreen(Screen):
             self._worker.hold(key, occurrence.acquisition_id)
         if occurrence.acquisition_id:
             self._refresh_acquisition_state(occurrence.acquisition_id)
-        self.notify(f"held: {occurrence.track.title}")
+        self.notify(f"held: {occurrence.track.title}", markup=False)
 
     def _resume_occurrence(self, key: str) -> None:
         occurrence = self._occurrences.get(key)
@@ -993,7 +1015,8 @@ class MainScreen(Screen):
         if occurrence is not None and occurrence.acquisition_id:
             self._refresh_acquisition_state(occurrence.acquisition_id)
         self.notify(
-            f"resumed: {occurrence.track.title if occurrence else key}"
+            f"resumed: {occurrence.track.title if occurrence else key}",
+            markup=False,
         )
 
     def action_download_row(self) -> None:
@@ -1121,7 +1144,7 @@ class MainScreen(Screen):
         if toggle is not None:
             toggle.label = "⏸" if state.loaded and not state.paused else "▶"
         if now_playing is not None:
-            now_playing.update(state.label)
+            now_playing.update(_literal(state.label))
         if player_time is not None and state.loaded:
             pos = int(state.position)
             dur = int(state.duration) if state.duration else None
@@ -1337,7 +1360,13 @@ class MainScreen(Screen):
         self._highlight_result = None
         for index, row in enumerate(event.rows):
             key = f"preview:{index}"
-            table.add_row(row.kind.title(), row.name, row.artist, row.detail, key=key)
+            table.add_row(
+                row.kind.title(),
+                _literal(row.name),
+                _literal(row.artist),
+                _literal(row.detail),
+                key=key,
+            )
         for failure in event.failures:
             self.log_line(failure, error=True)
         if event.occurrences:
@@ -1464,7 +1493,13 @@ class MainScreen(Screen):
             key = f"track:{track.platform or event.platform}:{track.native_id or track.id}"
             self._results[key] = track
             detail = track.album or ""
-            table.add_row("Track", track.title, track.artist, detail, key=key)
+            table.add_row(
+                "Track",
+                _literal(track.title),
+                _literal(track.artist),
+                _literal(detail),
+                key=key,
+            )
         for album in event.albums:
             key = f"album:{album.platform or event.platform}:{album.native_id or album.id}"
             self._results[key] = album
@@ -1473,7 +1508,13 @@ class MainScreen(Screen):
                 if album.tracks_count is not None
                 else "album"
             )
-            table.add_row("Album", album.title, album.artist, detail, key=key)
+            table.add_row(
+                "Album",
+                _literal(album.title),
+                _literal(album.artist),
+                _literal(detail),
+                key=key,
+            )
         if not event.tracks and not event.albums:
             self.notify("no results")
         else:
@@ -1505,7 +1546,7 @@ class MainScreen(Screen):
             spinner.display = False
         self.log_line(event.text, error=event.level == "error")
         if event.level == "error":
-            self.notify(event.text, severity="error")
+            self.notify(event.text, severity="error", markup=False)
 
     @on(Select.Changed, "#quality")
     def quality_changed(self, event: Select.Changed) -> None:
