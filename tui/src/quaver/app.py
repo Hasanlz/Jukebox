@@ -22,6 +22,7 @@ from pathlib import Path
 from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.coordinate import Coordinate
 from textual.css.query import NoMatches
 from textual.message import Message
 from textual.screen import Screen
@@ -955,15 +956,19 @@ class MainScreen(Screen):
             self._hold_occurrence(key)
 
     def _selected_occurrence_key(self) -> str | None:
-        if self._queue_table is None:
+        table = self._queue_table
+        if table is None or table.row_count == 0:
             return None
-        row_key = self._queue_table.cursor_row_key
-        if row_key is None or row_key.value is None:
+        try:
+            row_key = table.coordinate_to_cell_key(
+                Coordinate(table.cursor_row, 0)
+            ).row_key
+        except Exception:
             return None
-        row = row_key.value
-        if not row.startswith("occ:"):
+        value = row_key.value
+        if not isinstance(value, str) or not value.startswith("occ:"):
             return None
-        return row[4:]
+        return value[4:]
 
     def _hold_occurrence(self, key: str) -> None:
         occurrence = self._occurrences.get(key)
