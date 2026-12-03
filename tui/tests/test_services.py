@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 
-from textual.widgets import Label
+from textual.widgets import Input, Label
 
 from quaver.app import MainScreen, QuaverApp
 from quaver.login import ServiceSettingsScreen
@@ -83,6 +83,53 @@ def test_service_settings_reports_failure(tmp_path, monkeypatch):
             screen._start_test("indexer")
             await wait_for(lambda: "FAIL" in str(result.render()))
             assert "connection refused" in str(result.render())
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_testing_a_service_does_not_mutate_live_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    original = str(tmp_path / "music")
+    settings = Settings(download_dir=original)
+    probed: list[Settings] = []
+
+    def indexer_probe(snapshot: Settings) -> str:
+        probed.append(snapshot)
+        return "ok"
+
+    async def scenario():
+        app = QuaverApp(settings=settings)
+        async with app.run_test(size=(120, 100)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            screen = ServiceSettingsScreen(
+                settings,
+                indexer_probe=indexer_probe,
+                client_probe=indexer_probe,
+            )
+            app.push_screen(screen)
+            await pilot.pause()
+
+            screen.query_one("#download-dir", Input).value = str(tmp_path / "OTHER")
+            screen.query_one("#qbittorrent-url").value = "http://qb:8080"
+            screen._start_test("indexer")
+            await wait_for(
+                lambda: "PASS" in str(screen.query_one("#test-result").render())
+            )
+
+            # The probe saw the edited form values...
+            assert probed[0].download_dir == str(tmp_path / "OTHER")
+            assert probed[0].qbittorrent_url == "http://qb:8080"
+            # ...but none of them leaked into the live settings.
+            assert settings.download_dir == original
+            assert main._settings.download_dir == original
+
+            screen.action_cancel()
+            await pilot.pause()
+            assert app.screen is main
+            assert main._settings.download_dir == original
+            assert main._settings.qbittorrent_url == ""
             app.exit()
 
     asyncio.run(scenario())

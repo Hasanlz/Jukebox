@@ -8,6 +8,7 @@ without blocking the UI.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from textual import on, work
 from textual.app import ComposeResult
@@ -308,7 +309,9 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
         return self.query_one(f"#{widget_id}", Input).value.strip()
 
     def collect(self) -> Settings:
-        s = self._settings
+        # Build a fresh object: probing (and cancelling) must never leak form
+        # values into the live settings owned by MainScreen.
+        s = replace(self._settings)
         s.download_dir = self._value("download-dir") or s.download_dir
         s.dir_template = self._value("dir-template") or s.dir_template
         s.file_template = self._value("file-template") or s.file_template
