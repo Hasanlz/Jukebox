@@ -476,6 +476,9 @@ class MainScreen(Screen):
         self._preview_url: str | None = None
         self._playing_path: str | None = None
         self._applying_settings = False
+        # Textual reports `is_mounted` as false while `on_mount` runs, so widget
+        # lookups are allowed during the synchronous mount hook as well.
+        self._mounting = False
 
     # -- layout ---------------------------------------------------------
 
@@ -536,36 +539,42 @@ class MainScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        table = self.query_one("#queue", DataTable)
-        table.zebra_stripes = True
-        self._cols = table.add_columns(
-            "State",
-            "Artist",
-            "Title",
-            "Album",
-            "Progress",
-            "Speed",
-            "Seeders",
-            "Release",
-            "Note",
-        )
-        self._queue_table = table
-        results = self.query_one("#results", DataTable)
-        results.zebra_stripes = True
-        results.add_columns("Type", "Name", "Artist", "Detail")
-        self._load_queue()
-        self._start_worker()
-        self._update_counts()
-        backend = getattr(self._player, "state", None) and self._player.state.backend
-        self.query_one("#player-backend", Static).update(
-            backend or "no player (install mpv or ffplay)"
-        )
-        self.log_line(f"library: {self._root}")
-        if self._settings.indexer_url and self._settings.qbittorrent_url:
-            self.log_line("services configured — queue is live")
-        else:
-            self.log_line("configure the indexer and qBittorrent in Settings (,)", error=True)
-        self._apply_player_layout(self.size.width)
+        self._mounting = True
+        try:
+            table = self.query_one("#queue", DataTable)
+            table.zebra_stripes = True
+            self._cols = table.add_columns(
+                "State",
+                "Artist",
+                "Title",
+                "Album",
+                "Progress",
+                "Speed",
+                "Seeders",
+                "Release",
+                "Note",
+            )
+            self._queue_table = table
+            results = self.query_one("#results", DataTable)
+            results.zebra_stripes = True
+            results.add_columns("Type", "Name", "Artist", "Detail")
+            self._load_queue()
+            self._start_worker()
+            self._update_counts()
+            backend = getattr(self._player, "state", None) and self._player.state.backend
+            self.query_one("#player-backend", Static).update(
+                backend or "no player (install mpv or ffplay)"
+            )
+            self.log_line(f"library: {self._root}")
+            if self._settings.indexer_url and self._settings.qbittorrent_url:
+                self.log_line("services configured — queue is live")
+            else:
+                self.log_line(
+                    "configure the indexer and qBittorrent in Settings (,)", error=True
+                )
+            self._apply_player_layout(self.size.width)
+        finally:
+            self._mounting = False
 
     def on_resize(self, event: events.Resize) -> None:
         self._apply_player_layout(event.size.width)
@@ -582,6 +591,7 @@ class MainScreen(Screen):
             self._worker.join(timeout=2.0)
         _close(self._services.indexer)
         _close(self._services.client)
+        self._spectrum.close()
         self._player.close()
         self._holds.close()
 
@@ -611,21 +621,25 @@ class MainScreen(Screen):
             self._controls = None
 
     def apply_settings(self, settings: Settings) -> None:
+        previous = self._services
         self._settings = settings
         self._services = self._services_factory(settings)
         if self._services.indexer is None or self._services.client is None:
-            # Do not leave a worker polling an incomplete bundle.  The old
-            # services are closed by shutdown; closing them here could pull a
-            # client out from under an acquisition that is still running.
+            # Do not leave a worker polling an incomplete bundle.  Stop it so
+            # nothing is still using the previous clients, then retire them.
             self._stop_worker()
+            self._close_previous(previous)
             self.log_line(
                 "services incomplete — queue paused until Settings is filled in",
                 error=True,
             )
         elif self._worker is not None:
+            # The worker closes the previous bundle once its current cycle has
+            # released the active torrent (or immediately when it is idle).
             self._worker.reconfigure(self._services)
         else:
             self._start_worker()
+            self._close_previous(previous)
         self._applying_settings = True
         try:
             self.query_one("#quality", Select).value = settings.quality
@@ -633,6 +647,17 @@ class MainScreen(Screen):
         finally:
             self._applying_settings = False
         self.log_line("settings saved")
+
+    def _close_previous(self, previous: WorkerServices | None) -> None:
+        """Close a bundle the UI replaced while no worker owns it any more."""
+        if previous is None or previous is self._services:
+            return
+        for component in (previous.indexer, previous.client):
+            if component is None:
+                continue
+            if component is self._services.indexer or component is self._services.client:
+                continue
+            _close(component)
 
     # -- queue rendering -------------------------------------------------
 
@@ -750,7 +775,7 @@ class MainScreen(Screen):
             pass  # the table was rebuilt between an asynchronous event
 
     def _alive(self) -> bool:
-        return self.is_mounted
+        return self.is_mounted or self._mounting
 
     def _widget(self, selector: str, expect_type):
         if not self._alive():
@@ -1634,6 +1659,10 @@ class MainScreen(Screen):
         value = event.value
         if not isinstance(value, str) or value not in _QUALITY_VALUES:
             return
+        if value == self._settings.quality:
+            # The Select echoes back the value apply_settings just wrote; its
+            # Changed message arrives later, after _applying_settings is off.
+            return
         self._settings.quality = value
         save_settings(self._settings)
         self.apply_settings(self._settings)
@@ -1645,6 +1674,9 @@ class MainScreen(Screen):
             return
         value = event.value
         if not isinstance(value, str):
+            return
+        if value == self._settings.metadata_platform:
+            # Ignore the Changed echo from apply_settings, like #quality.
             return
         self._settings.metadata_platform = value
         save_settings(self._settings)
