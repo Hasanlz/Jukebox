@@ -13,7 +13,7 @@ from dataclasses import replace
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Container, Horizontal, VerticalScroll
+from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Select, Static, Switch
@@ -135,9 +135,15 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
 
 #service-box {
     width: 96;
+    max-width: 100%;
     height: 46;
+    max-height: 100%;
     padding: 1 2;
     border: round $accent;
+}
+
+#service-fields {
+    height: 1fr;
 }
 
 .service-title {
@@ -217,74 +223,89 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
     def compose(self) -> ComposeResult:
         s = self._settings
         with Container(id="service-grid"):
-            with VerticalScroll(id="service-box"):
+            with Vertical(id="service-box"):
                 yield Static("Service settings", classes="service-title")
 
-                yield Static("Library", classes="section")
-                yield self._field("download directory", "download-dir", s.download_dir)
-                yield self._field("directory template", "dir-template", s.dir_template)
-                yield self._field("file template", "file-template", s.file_template)
-                with Horizontal(classes="row"):
-                    yield Label("quality ceiling", classes="row-label")
-                    yield Select(
-                        _QUALITY_OPTIONS,
-                        value=s.quality if s.quality in {v for _, v in _QUALITY_OPTIONS} else "hires",
-                        allow_blank=False,
-                        id="quality",
+                with VerticalScroll(id="service-fields"):
+                    yield Static("Library", classes="section")
+                    yield self._field(
+                        "download directory", "download-dir", s.download_dir
                     )
-                with Horizontal(classes="row"):
-                    yield Label("min seeders", classes="row-label")
-                    yield SafeInput(value=str(s.min_seeders), id="min-seeders")
-                with Horizontal(classes="row"):
-                    yield Switch(value=s.lyrics, id="lyrics")
-                    yield Label("save .lrc lyrics", classes="toggle-label")
-                    yield Switch(value=s.keep_torrents, id="keep-torrents")
-                    yield Label("keep torrents seeding", classes="toggle-label")
+                    yield self._field(
+                        "directory template", "dir-template", s.dir_template
+                    )
+                    yield self._field(
+                        "file template", "file-template", s.file_template
+                    )
+                    with Horizontal(classes="row"):
+                        yield Label("quality ceiling", classes="row-label")
+                        yield Select(
+                            _QUALITY_OPTIONS,
+                            value=s.quality
+                            if s.quality in {v for _, v in _QUALITY_OPTIONS}
+                            else "hires",
+                            allow_blank=False,
+                            id="quality",
+                        )
+                    with Horizontal(classes="row"):
+                        yield Label("min seeders", classes="row-label")
+                        yield SafeInput(value=str(s.min_seeders), id="min-seeders")
+                    with Horizontal(classes="row"):
+                        yield Switch(value=s.lyrics, id="lyrics")
+                        yield Label("save .lrc lyrics", classes="toggle-label")
+                        yield Switch(value=s.keep_torrents, id="keep-torrents")
+                        yield Label("keep torrents seeding", classes="toggle-label")
 
-                yield Static("Search", classes="section")
-                with Horizontal(classes="row"):
-                    yield Label("metadata platform", classes="row-label")
-                    yield Select(
-                        _PLATFORM_OPTIONS,
-                        value=s.metadata_platform
-                        if s.metadata_platform in {v for _, v in _PLATFORM_OPTIONS}
-                        else "deezer",
-                        allow_blank=False,
-                        id="metadata-platform",
+                    yield Static("Search", classes="section")
+                    with Horizontal(classes="row"):
+                        yield Label("metadata platform", classes="row-label")
+                        yield Select(
+                            _PLATFORM_OPTIONS,
+                            value=s.metadata_platform
+                            if s.metadata_platform
+                            in {v for _, v in _PLATFORM_OPTIONS}
+                            else "deezer",
+                            allow_blank=False,
+                            id="metadata-platform",
+                        )
+
+                    yield Static("Torznab indexer", classes="section")
+                    yield self._field("URL", "indexer-url", s.indexer_url)
+                    yield self._field(
+                        "API key",
+                        "indexer-api-key",
+                        s.indexer_api_key,
+                        password=True,
+                    )
+                    yield self._field(
+                        "categories", "indexer-categories", s.indexer_categories
                     )
 
-                yield Static("Torznab indexer", classes="section")
-                yield self._field("URL", "indexer-url", s.indexer_url)
-                yield self._field(
-                    "API key", "indexer-api-key", s.indexer_api_key, password=True
-                )
-                yield self._field(
-                    "categories", "indexer-categories", s.indexer_categories
-                )
-
-                yield Static("qBittorrent", classes="section")
-                yield self._field("URL", "qbittorrent-url", s.qbittorrent_url)
-                yield self._field(
-                    "username", "qbittorrent-username", s.qbittorrent_username
-                )
-                yield self._field(
-                    "password",
-                    "qbittorrent-password",
-                    s.qbittorrent_password,
-                    password=True,
-                )
-                yield self._field(
-                    "API key",
-                    "qbittorrent-api-key",
-                    s.qbittorrent_api_key,
-                    password=True,
-                )
-                yield self._field(
-                    "category", "qbittorrent-category", s.qbittorrent_category
-                )
-                yield self._field(
-                    "save path", "qbittorrent-save-path", s.qbittorrent_save_path
-                )
+                    yield Static("qBittorrent", classes="section")
+                    yield self._field("URL", "qbittorrent-url", s.qbittorrent_url)
+                    yield self._field(
+                        "username", "qbittorrent-username", s.qbittorrent_username
+                    )
+                    yield self._field(
+                        "password",
+                        "qbittorrent-password",
+                        s.qbittorrent_password,
+                        password=True,
+                    )
+                    yield self._field(
+                        "API key",
+                        "qbittorrent-api-key",
+                        s.qbittorrent_api_key,
+                        password=True,
+                    )
+                    yield self._field(
+                        "category", "qbittorrent-category", s.qbittorrent_category
+                    )
+                    yield self._field(
+                        "save path",
+                        "qbittorrent-save-path",
+                        s.qbittorrent_save_path,
+                    )
 
                 with Horizontal(classes="buttons"):
                     yield Button("Save", variant="primary", id="save")

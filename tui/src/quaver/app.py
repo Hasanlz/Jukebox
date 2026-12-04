@@ -314,10 +314,16 @@ class MainScreen(Screen):
 
 #url {
     width: 1fr;
+    min-width: 10;
+}
+
+#top Button {
+    width: auto;
+    min-width: 6;
 }
 
 #quality {
-    width: 26;
+    width: 20;
 }
 
 #tabs {
@@ -352,11 +358,13 @@ class MainScreen(Screen):
 }
 
 #progress {
-    width: 36;
+    width: 30;
 }
 
 #counts {
     width: auto;
+    min-width: 18;
+    height: 1;
     color: $text-muted;
     padding-left: 1;
 }
@@ -368,32 +376,49 @@ class MainScreen(Screen):
 
 #now-playing {
     width: 1fr;
+    min-width: 12;
+    height: 1;
     color: $success;
     padding-right: 1;
 }
 
 #player-time {
-    width: 14;
+    width: 12;
     color: $text-muted;
     align: center middle;
 }
 
 #seek {
-    width: 26;
+    width: 24;
     color: $text-muted;
     align: center middle;
 }
 
 #spectrum {
-    width: 26;
+    width: 24;
     color: $success;
     align: center middle;
 }
 
+#player Button {
+    width: auto;
+    min-width: 3;
+}
+
 #player-backend {
     width: auto;
+    max-width: 16;
     color: $text-muted;
     padding-left: 1;
+}
+
+/* Narrow terminals trade the decorative spectrum for the track label. */
+#player.-narrow #spectrum {
+    display: none;
+}
+
+#player.-narrow #player-backend {
+    max-width: 12;
 }
 
 #searching {
@@ -540,6 +565,16 @@ class MainScreen(Screen):
             self.log_line("services configured — queue is live")
         else:
             self.log_line("configure the indexer and qBittorrent in Settings (,)", error=True)
+        self._apply_player_layout(self.size.width)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._apply_player_layout(event.size.width)
+
+    def _apply_player_layout(self, width: int) -> None:
+        """Drop non-essential player controls when the terminal is narrow."""
+        player = self._widget("#player", Horizontal)
+        if player is not None:
+            player.set_class(width < 110, "-narrow")
 
     def shutdown(self) -> None:
         if self._worker is not None:
