@@ -718,11 +718,25 @@ class MainScreen(Screen):
         counts = self._widget("#counts", Static)
         if counts is None:
             return
-        active = {"pending", "held", "searching", "downloading", "importing"}
-        queued = sum(1 for state in self._row_states.values() if state in active)
-        done = sum(1 for state in self._row_states.values() if state == "complete")
+        active = {
+            "pending",
+            "held",
+            "searching",
+            "selected",
+            "downloading",
+            "importing",
+        }
+        # Acquisition headers and occurrence rows share ``_row_states``; the
+        # counter describes wanted tracks, so only occurrence rows count.
+        states = [
+            state
+            for key, state in self._row_states.items()
+            if key.startswith("occ:")
+        ]
+        queued = sum(1 for state in states if state in active)
+        done = sum(1 for state in states if state == "complete")
         failed = sum(
-            1 for state in self._row_states.values() if state in {"failed", "unmatched"}
+            1 for state in states if state in {"failed", "unmatched"}
         )
         counts.update(f"queued {queued}  ·  done {done}  ·  failed {failed}")
 
@@ -815,10 +829,10 @@ class MainScreen(Screen):
                     f" {occurrence.track.title} ({event.reason or kind})",
                     error=kind == "failed",
                 )
-        if kind in {"done", "unmatched", "failed"}:
-            self._update_counts()
         if acquisition is not None:
             self._refresh_acquisition_state(acquisition.id)
+        if kind in {"done", "unmatched", "failed"}:
+            self._update_counts()
         if kind == "searching":
             now = self._widget("#now", Static)
             if now is not None and acquisition is not None:
