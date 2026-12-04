@@ -576,21 +576,25 @@ class MainScreen(Screen):
             self._controls = None
 
     def apply_settings(self, settings: Settings) -> None:
+        previous = self._services
         self._settings = settings
         self._services = self._services_factory(settings)
         if self._services.indexer is None or self._services.client is None:
-            # Do not leave a worker polling an incomplete bundle.  The old
-            # services are closed by shutdown; closing them here could pull a
-            # client out from under an acquisition that is still running.
+            # Do not leave a worker polling an incomplete bundle.  Stop it so
+            # nothing is still using the previous clients, then retire them.
             self._stop_worker()
+            self._close_previous(previous)
             self.log_line(
                 "services incomplete — queue paused until Settings is filled in",
                 error=True,
             )
         elif self._worker is not None:
+            # The worker closes the previous bundle once its current cycle has
+            # released the active torrent (or immediately when it is idle).
             self._worker.reconfigure(self._services)
         else:
             self._start_worker()
+            self._close_previous(previous)
         self._applying_settings = True
         try:
             self.query_one("#quality", Select).value = settings.quality
@@ -598,6 +602,17 @@ class MainScreen(Screen):
         finally:
             self._applying_settings = False
         self.log_line("settings saved")
+
+    def _close_previous(self, previous: WorkerServices | None) -> None:
+        """Close a bundle the UI replaced while no worker owns it any more."""
+        if previous is None or previous is self._services:
+            return
+        for component in (previous.indexer, previous.client):
+            if component is None:
+                continue
+            if component is self._services.indexer or component is self._services.client:
+                continue
+            _close(component)
 
     # -- queue rendering -------------------------------------------------
 
@@ -1519,6 +1534,10 @@ class MainScreen(Screen):
         value = event.value
         if not isinstance(value, str) or value not in _QUALITY_VALUES:
             return
+        if value == self._settings.quality:
+            # The Select echoes back the value apply_settings just wrote; its
+            # Changed message arrives later, after _applying_settings is off.
+            return
         self._settings.quality = value
         save_settings(self._settings)
         self.apply_settings(self._settings)
@@ -1530,6 +1549,9 @@ class MainScreen(Screen):
             return
         value = event.value
         if not isinstance(value, str):
+            return
+        if value == self._settings.metadata_platform:
+            # Ignore the Changed echo from apply_settings, like #quality.
             return
         self._settings.metadata_platform = value
         save_settings(self._settings)

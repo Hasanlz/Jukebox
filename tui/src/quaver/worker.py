@@ -46,6 +46,17 @@ log = logging.getLogger(__name__)
 PROGRESS_INTERVAL = 0.5
 POLL_INTERVAL = 0.5
 
+
+def _close(component: Any) -> None:
+    """Best-effort close for a service bundle component."""
+    close = getattr(component, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - retiring is best effort
+            log.warning("could not close retired service %r", component)
+
+
 #: States that mean "work still to do".  Failed/unmatched rows are retried
 #: only through the explicit retry action, never in a hot loop.
 _ACTIVE = frozenset(
@@ -508,6 +519,8 @@ class AcquisitionWorker(threading.Thread):
         self._poll_interval = poll_interval
         self._wake = threading.Event()
         self._reconfigure = threading.Lock()
+        self._retired: list[WorkerServices] = []
+        self._busy = False
         self._idle_reported = False
 
     # -- UI controls ---------------------------------------------------
@@ -536,9 +549,19 @@ class AcquisitionWorker(threading.Thread):
         return self._controls.is_paused()
 
     def reconfigure(self, services: WorkerServices) -> None:
+        close_now = False
         with self._reconfigure:
+            previous = self._services
             self._services = services
             self._runner_factory = services.runner_factory
+            if previous is not None and previous is not services:
+                self._retired.append(previous)
+                # A running cycle still holds the old client; retire it after
+                # that cycle releases the active torrent.  An idle worker can
+                # close it immediately.
+                close_now = not self._busy
+        if close_now:
+            self._close_retired()
         self._emit(WorkerEvent("idle", text="settings reloaded"))
         self._wake.set()
 
@@ -549,6 +572,27 @@ class AcquisitionWorker(threading.Thread):
     def release(self, occurrence_key: str) -> None:
         self._controls.release(occurrence_key)
         self._wake.set()
+
+    def _close_retired(self) -> None:
+        """Close service bundles the worker no longer uses, exactly once.
+
+        A retired bundle may share an object with the current one (the same
+        injected indexer, for instance); such an object stays open.
+        """
+        with self._reconfigure:
+            retired = self._retired
+            current = self._services
+            self._retired = []
+        keep = () if current is None else (current.indexer, current.client)
+        for services in retired:
+            if services is current:
+                continue
+            for component in (services.indexer, services.client):
+                if component is None:
+                    continue
+                if any(component is held for held in keep):
+                    continue
+                _close(component)
 
     # -- loop ----------------------------------------------------------
 
@@ -594,9 +638,22 @@ class AcquisitionWorker(threading.Thread):
         finally:
             self._controls.release_active()
             queue.close()
+            with self._reconfigure:
+                self._busy = False
+            self._close_retired()
             self._emit(WorkerEvent("stopped"))
 
     def _cycle(self, queue: SqliteQueue) -> bool:
+        with self._reconfigure:
+            self._busy = True
+        try:
+            return self._cycle_once(queue)
+        finally:
+            with self._reconfigure:
+                self._busy = False
+            self._close_retired()
+
+    def _cycle_once(self, queue: SqliteQueue) -> bool:
         occurrences = [
             occurrence
             for occurrence in queue.occurrences()
