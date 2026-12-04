@@ -546,6 +546,7 @@ class MainScreen(Screen):
             self._worker.join(timeout=2.0)
         _close(self._services.indexer)
         _close(self._services.client)
+        self._spectrum.close()
         self._player.close()
         self._holds.close()
 
