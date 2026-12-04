@@ -51,7 +51,7 @@ def test_acquisition_header_shows_downloading_not_pending(tmp_path, monkeypatch)
             )
             assert main._row_states[acq_row] == "downloading"
             table = main.query_one("#queue", DataTable)
-            assert table.get_row(acq_row)[0] == "⬇"
+            assert str(table.get_row(acq_row)[0]) == "⬇"
 
             client.finish = True
             await wait_for(
