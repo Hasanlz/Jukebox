@@ -15,6 +15,10 @@ class Holds:
     """
 
     def __init__(self, db_path: Path) -> None:
+        db_path = Path(db_path)
+        # The hold store is opened before the queue (MainScreen.__init__), so it
+        # must create the directory itself -- SqliteQueue does the same later.
+        db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(db_path, check_same_thread=False)
         self._lock = threading.Lock()
         with self._lock:
