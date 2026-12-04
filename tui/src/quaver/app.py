@@ -1123,15 +1123,18 @@ class MainScreen(Screen):
             toggle.label = "⏸" if state.loaded and not state.paused else "▶"
         if now_playing is not None:
             now_playing.update(state.label)
-        if player_time is not None and state.loaded:
-            pos = int(state.position)
-            dur = int(state.duration) if state.duration else None
-            if dur:
-                player_time.update(
-                    f"{pos // 60}:{pos % 60:02d} / {dur // 60}:{dur % 60:02d}"
-                )
+        if player_time is not None:
+            if state.loaded:
+                pos = int(state.position)
+                dur = int(state.duration) if state.duration else None
+                if dur:
+                    player_time.update(
+                        f"{pos // 60}:{pos % 60:02d} / {dur // 60}:{dur % 60:02d}"
+                    )
+                else:
+                    player_time.update(f"{pos // 60}:{pos % 60:02d}")
             else:
-                player_time.update(f"{pos // 60}:{pos % 60:02d}")
+                player_time.update("")
         if seek is not None:
             if state.loaded and state.duration:
                 frac = max(0.0, min(1.0, state.position / state.duration))
