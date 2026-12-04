@@ -1087,6 +1087,12 @@ class MainScreen(Screen):
             )
             return
         self._player.play(path, f"♪ {track.artist} — {track.title}")
+        if not self._player.state.loaded:
+            self.notify(
+                "playback needs mpv or ffplay to be installed",
+                severity="warning",
+            )
+            return
         self._playing_path = str(path)
         self._spectrum.start(str(path))
         toggle = self._widget("#play-toggle", Button)

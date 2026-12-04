@@ -52,7 +52,8 @@ class NullPlayer:
         self.state = PlayerState()
 
     def play(self, source: str | Path, label: str) -> None:
-        self.state.label = label
+        # No backend can play: leave state.loaded False so callers notice.
+        pass
 
     def toggle(self) -> bool | None:
         return None
