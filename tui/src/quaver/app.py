@@ -441,6 +441,9 @@ class MainScreen(Screen):
         self._preview_url: str | None = None
         self._playing_path: str | None = None
         self._applying_settings = False
+        # Textual reports `is_mounted` as false while `on_mount` runs, so widget
+        # lookups are allowed during the synchronous mount hook as well.
+        self._mounting = False
 
     # -- layout ---------------------------------------------------------
 
@@ -501,35 +504,41 @@ class MainScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
-        table = self.query_one("#queue", DataTable)
-        table.zebra_stripes = True
-        self._cols = table.add_columns(
-            "State",
-            "Artist",
-            "Title",
-            "Album",
-            "Progress",
-            "Speed",
-            "Seeders",
-            "Release",
-            "Note",
-        )
-        self._queue_table = table
-        results = self.query_one("#results", DataTable)
-        results.zebra_stripes = True
-        results.add_columns("Type", "Name", "Artist", "Detail")
-        self._load_queue()
-        self._start_worker()
-        self._update_counts()
-        backend = getattr(self._player, "state", None) and self._player.state.backend
-        self.query_one("#player-backend", Static).update(
-            backend or "no player (install mpv or ffplay)"
-        )
-        self.log_line(f"library: {self._root}")
-        if self._settings.indexer_url and self._settings.qbittorrent_url:
-            self.log_line("services configured — queue is live")
-        else:
-            self.log_line("configure the indexer and qBittorrent in Settings (,)", error=True)
+        self._mounting = True
+        try:
+            table = self.query_one("#queue", DataTable)
+            table.zebra_stripes = True
+            self._cols = table.add_columns(
+                "State",
+                "Artist",
+                "Title",
+                "Album",
+                "Progress",
+                "Speed",
+                "Seeders",
+                "Release",
+                "Note",
+            )
+            self._queue_table = table
+            results = self.query_one("#results", DataTable)
+            results.zebra_stripes = True
+            results.add_columns("Type", "Name", "Artist", "Detail")
+            self._load_queue()
+            self._start_worker()
+            self._update_counts()
+            backend = getattr(self._player, "state", None) and self._player.state.backend
+            self.query_one("#player-backend", Static).update(
+                backend or "no player (install mpv or ffplay)"
+            )
+            self.log_line(f"library: {self._root}")
+            if self._settings.indexer_url and self._settings.qbittorrent_url:
+                self.log_line("services configured — queue is live")
+            else:
+                self.log_line(
+                    "configure the indexer and qBittorrent in Settings (,)", error=True
+                )
+        finally:
+            self._mounting = False
 
     def shutdown(self) -> None:
         if self._worker is not None:
@@ -701,7 +710,7 @@ class MainScreen(Screen):
             pass  # the table was rebuilt between an asynchronous event
 
     def _alive(self) -> bool:
-        return self.is_mounted
+        return self.is_mounted or self._mounting
 
     def _widget(self, selector: str, expect_type):
         if not self._alive():
