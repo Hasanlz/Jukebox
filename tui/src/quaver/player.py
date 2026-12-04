@@ -271,7 +271,10 @@ class FfplayPlayer:
             return None
         if self.state.paused:
             os.killpg(os.getpgid(self._proc.pid), signal.SIGCONT)
-            self._paused_elapsed += time.monotonic() - (self._paused_since or 0)
+            if self._paused_since is not None:
+                self._paused_elapsed += max(
+                    0.0, time.monotonic() - self._paused_since
+                )
             self._paused_since = None
             self.state.paused = False
         else:
@@ -300,9 +303,23 @@ class FfplayPlayer:
             self.state = PlayerState(backend="ffplay")
             self._proc = None
         elif self.state.loaded:
-            self.state.position = self._paused_elapsed if self.state.paused else (
-                self._paused_elapsed + time.monotonic() - self._started_at
-            )
+            if self.state.paused:
+                # Freeze at the position where playback was paused; do not let
+                # the wall clock keep advancing while paused.
+                if self._paused_since is not None:
+                    self.state.position = max(
+                        0.0,
+                        self._paused_since
+                        - self._started_at
+                        - self._paused_elapsed,
+                    )
+            else:
+                self.state.position = max(
+                    0.0,
+                    time.monotonic()
+                    - self._started_at
+                    - self._paused_elapsed,
+                )
         return self.state
 
     def close(self) -> None:
