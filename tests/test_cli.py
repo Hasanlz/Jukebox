@@ -243,6 +243,8 @@ def configure_env(monkeypatch, **values):
         "QBITTORRENT_API_KEY",
         "QBITTORRENT_CATEGORY",
         "QBITTORRENT_SAVE_PATH",
+        "QBITTORRENT_STALL_TIMEOUT",
+        "QBITTORRENT_COMPLETION_TIMEOUT",
         "SPOTIFY_CLIENT_ID",
         "SPOTIFY_CLIENT_SECRET",
     ):
@@ -1323,3 +1325,161 @@ def test_help_describes_torrents_not_subscriptions(capsys):
     assert "qobuz subscription" not in text
     assert "--source" not in text
     assert "--tidal" not in text
+
+
+# ---------------------------------------------------------------------------
+# qBittorrent timeouts and doctor
+# ---------------------------------------------------------------------------
+
+
+def test_qbittorrent_timeouts_default_flags_and_environment():
+    defaults = cli.client_settings(cli._parser().parse_args([]), {})
+    assert defaults.stall_timeout == cli.DEFAULT_STALL_TIMEOUT
+    assert defaults.completion_timeout == cli.DEFAULT_COMPLETION_TIMEOUT
+
+    env = {
+        "QBITTORRENT_STALL_TIMEOUT": "45",
+        "QBITTORRENT_COMPLETION_TIMEOUT": "7200",
+    }
+    from_env = cli.client_settings(cli._parser().parse_args([]), env)
+    assert from_env.stall_timeout == 45
+    assert from_env.completion_timeout == 7200
+
+    flags = cli._parser().parse_args(
+        [
+            "--qbittorrent-stall-timeout",
+            "0",
+            "--qbittorrent-completion-timeout",
+            "5400",
+        ]
+    )
+    from_flags = cli.client_settings(flags, env)
+    assert from_flags.stall_timeout == 0
+    assert from_flags.completion_timeout == 5400
+
+
+def test_qbittorrent_timeout_validation():
+    args = cli._parser().parse_args([])
+
+    with pytest.raises(ValueError, match="must be a number"):
+        cli.client_settings(args, {"QBITTORRENT_STALL_TIMEOUT": "soon"})
+    with pytest.raises(ValueError, match="non-negative"):
+        cli.client_settings(args, {"QBITTORRENT_STALL_TIMEOUT": "-1"})
+    with pytest.raises(ValueError, match="positive"):
+        cli.client_settings(args, {"QBITTORRENT_COMPLETION_TIMEOUT": "0"})
+
+
+def test_build_client_passes_the_timeouts():
+    settings = cli.ClientSettings(
+        url="http://qbit:8080",
+        username="admin",
+        password="secret",
+        api_key=None,
+        category=None,
+        save_path=None,
+        stall_timeout=0,
+        completion_timeout=7200,
+    )
+    client = cli.build_client(settings)
+    try:
+        assert client._config.stall_timeout is None
+        assert client._config.completion_timeout == 7200
+    finally:
+        client.close()
+
+
+class DoctorClient:
+    def __init__(self, preferences, transfer=None):
+        self._preferences = preferences
+        self._transfer = transfer or {"connection_status": "connected"}
+        self.closed = False
+
+    def version(self):
+        return "v5.0.0"
+
+    def preferences(self):
+        return self._preferences
+
+    def transfer_info(self):
+        return self._transfer
+
+    def close(self):
+        self.closed = True
+
+
+def test_doctor_reports_a_throttled_qbittorrent_without_an_indexer(
+    monkeypatch, capsys
+):
+    configure_env(
+        monkeypatch,
+        TORRENT_INDEXER_URL=None,
+        TORRENT_INDEXER_API_KEY=None,
+    )
+    monkeypatch.setattr(
+        cli, "build_platforms", lambda: pytest.fail("metadata must not be built")
+    )
+    client = DoctorClient(
+        {
+            "dl_limit": 2 * 1024 * 1024,
+            "scheduler_enabled": False,
+            "max_active_downloads": 2,
+            "queueing_enabled": True,
+            "dht": True,
+            "pex": True,
+            "lsd": True,
+            "listen_port": 6881,
+        },
+    )
+    monkeypatch.setattr(cli, "build_client", lambda settings: client)
+
+    code = cli.main(["--doctor", "--max-parallel", "6"])
+
+    captured = capsys.readouterr()
+    assert code == 1
+    assert client.closed
+    assert "qBittorrent v5.0.0" in captured.out
+    assert "WARN  global download limit" in captured.out
+    assert "WARN  active downloads" in captured.out
+    assert "summary:" in captured.out
+    assert captured.err == ""
+
+
+def test_doctor_exits_zero_when_nothing_is_throttled(monkeypatch, capsys):
+    configure_env(monkeypatch)
+    client = DoctorClient(
+        {
+            "dl_limit": 0,
+            "scheduler_enabled": False,
+            "max_active_downloads": 5,
+            "queueing_enabled": True,
+            "dht": True,
+            "pex": True,
+            "lsd": True,
+            "listen_port": 6881,
+        }
+    )
+    monkeypatch.setattr(cli, "build_client", lambda settings: client)
+
+    code = cli.main(["--doctor"])
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "0 warning(s)" in captured.out
+
+
+def test_doctor_without_qbittorrent_config_exits_2(monkeypatch, capsys):
+    configure_env(
+        monkeypatch,
+        QBITTORRENT_URL=None,
+        QBITTORRENT_USERNAME=None,
+        QBITTORRENT_PASSWORD=None,
+    )
+    monkeypatch.setattr(
+        cli, "build_client", lambda settings: pytest.fail("no client")
+    )
+
+    code = cli.main(["--doctor"])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "QBITTORRENT_URL" in captured.err

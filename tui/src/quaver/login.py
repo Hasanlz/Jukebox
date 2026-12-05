@@ -7,6 +7,7 @@ without blocking the UI.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -77,6 +78,8 @@ def build_client(settings: Settings) -> QBittorrentClient:
             api_key=settings.qbittorrent_api_key.strip() or None,
             category=settings.qbittorrent_category.strip() or None,
             save_path=settings.qbittorrent_save_path.strip() or None,
+            stall_timeout=settings.qbittorrent_stall_timeout or None,
+            completion_timeout=settings.qbittorrent_completion_timeout,
         )
     )
 
@@ -306,6 +309,16 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
                         "qbittorrent-save-path",
                         s.qbittorrent_save_path,
                     )
+                    yield self._field(
+                        "stall timeout (s)",
+                        "qbittorrent-stall-timeout",
+                        f"{s.qbittorrent_stall_timeout:g}",
+                    )
+                    yield self._field(
+                        "completion timeout (s)",
+                        "qbittorrent-completion-timeout",
+                        f"{s.qbittorrent_completion_timeout:g}",
+                    )
 
                 with Horizontal(classes="buttons"):
                     yield Button("Save", variant="primary", id="save")
@@ -363,7 +376,30 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
         ).value.strip()
         s.qbittorrent_category = self._value("qbittorrent-category")
         s.qbittorrent_save_path = self._value("qbittorrent-save-path")
+        s.qbittorrent_stall_timeout = self._seconds(
+            "qbittorrent-stall-timeout",
+            default=s.qbittorrent_stall_timeout,
+            allow_zero=True,
+        )
+        s.qbittorrent_completion_timeout = self._seconds(
+            "qbittorrent-completion-timeout",
+            default=s.qbittorrent_completion_timeout,
+            allow_zero=False,
+        )
         return s
+
+    def _seconds(
+        self, widget_id: str, *, default: float, allow_zero: bool
+    ) -> float:
+        try:
+            value = float(self._value(widget_id))
+        except ValueError:
+            return default
+        if not math.isfinite(value):
+            return default
+        if value < 0 or (not allow_zero and value <= 0):
+            return default
+        return value
 
     # -- actions --------------------------------------------------------
 

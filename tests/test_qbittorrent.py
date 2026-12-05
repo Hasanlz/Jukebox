@@ -115,6 +115,23 @@ class FakeQBittorrent:
         self.magnet_names: dict[str, str] = {}
         self.url_torrents: dict[str, tuple[str, str]] = {}
         self.default_save_path = "/downloads"
+        self.preferences_payload: dict[str, object] = {
+            "dl_limit": 0,
+            "alt_dl_limit": 8192,
+            "scheduler_enabled": False,
+            "schedule_from": 480,
+            "schedule_to": 1200,
+            "max_active_downloads": 5,
+            "queueing_enabled": True,
+            "dht": True,
+            "pex": True,
+            "lsd": True,
+            "listen_port": 6881,
+        }
+        self.transfer_payload: dict[str, object] = {
+            "connection_status": "connected",
+            "dl_info_speed": 0,
+        }
         self.torrent_payload: bytes | None = None
         self.magnet_redirect: str | None = None
         self.add_ack_json: dict[str, object] | None = None
@@ -386,6 +403,12 @@ class FakeQBittorrent:
         if path == "/api/v2/app/version":
             self._send(handler, 200, "v5.0.0")
             return
+        if path == "/api/v2/app/preferences":
+            self._send_json(handler, self.preferences_payload)
+            return
+        if path == "/api/v2/transfer/info":
+            self._send_json(handler, self.transfer_payload)
+            return
         self._send(handler, 404, "Not Found")
 
     def _post(
@@ -648,6 +671,15 @@ def test_login_reuses_the_cookie_across_requests(client, fake):
 
 def test_version_logs_in_and_returns_the_application_version(client, fake):
     assert client.version() == "v5.0.0"
+    assert fake.login_calls == 1
+
+
+def test_preferences_and_transfer_info_are_read(client, fake):
+    fake.preferences_payload["max_active_downloads"] = 2
+    fake.transfer_payload["connection_status"] = "firewalled"
+
+    assert client.preferences()["max_active_downloads"] == 2
+    assert client.transfer_info()["connection_status"] == "firewalled"
     assert fake.login_calls == 1
 
 

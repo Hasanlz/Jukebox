@@ -1814,6 +1814,8 @@ Screen {
                     api_key=settings.qbittorrent_api_key.strip() or None,
                     category=settings.qbittorrent_category.strip() or None,
                     save_path=settings.qbittorrent_save_path.strip() or None,
+                    stall_timeout=settings.qbittorrent_stall_timeout or None,
+                    completion_timeout=settings.qbittorrent_completion_timeout,
                 )
             )
         if indexer is not None and not isinstance(indexer, ParsedIndexer):

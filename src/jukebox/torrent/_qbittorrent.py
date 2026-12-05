@@ -786,6 +786,37 @@ class QBittorrentClient:
         response = self._request("GET", "/api/v2/app/version")
         return response.text.strip()
 
+    @property
+    def origin(self) -> str:
+        """The base URL without userinfo or a query string, safe to print."""
+
+        return self._config.origin
+
+    def preferences(self) -> dict[str, object]:
+        """Return qBittorrent's application preferences.
+
+        Only the keys the doctor needs are consumed by callers; the raw
+        payload may contain proxy credentials, so it is never logged or
+        interpolated into an error message.
+        """
+
+        response = self._request("GET", "/api/v2/app/preferences")
+        payload = _json(response)
+        if not isinstance(payload, dict):
+            raise QBittorrentError(
+                "qBittorrent returned invalid application preferences"
+            )
+        return payload
+
+    def transfer_info(self) -> dict[str, object]:
+        """Return the global transfer state (connection status and rates)."""
+
+        response = self._request("GET", "/api/v2/transfer/info")
+        payload = _json(response)
+        if not isinstance(payload, dict):
+            raise QBittorrentError("qBittorrent returned invalid transfer info")
+        return payload
+
     # -- protocol --------------------------------------------------------
     def add(
         self,

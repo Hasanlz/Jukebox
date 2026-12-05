@@ -70,6 +70,7 @@ from jukebox.torrent._release import (
     classify_quality,
     parse_release,
 )
+from jukebox.torrent._doctor import Finding, diagnose
 
 __all__ = [
     "AcquisitionPlan",
@@ -77,6 +78,7 @@ __all__ = [
     "AuthenticationError",
     "CandidateCache",
     "DEFAULT_CATEGORIES",
+    "Finding",
     "ImportOptions",
     "ImportReport",
     "ImportResult",
@@ -115,6 +117,7 @@ __all__ = [
     "classify_flac",
     "classify_mp3",
     "classify_quality",
+    "diagnose",
     "info_hash_from_magnet",
     "info_hash_from_torrent",
     "map_torrent_state",

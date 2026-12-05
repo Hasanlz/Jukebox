@@ -11,7 +11,8 @@ deployment, not replace it:
 * ``TORRENT_INDEXER_URL``, ``TORRENT_INDEXER_API_KEY``,
   ``TORRENT_INDEXER_CATEGORIES``, ``TORRENT_INDEXER_TIMEOUT``
 * ``QBITTORRENT_URL``, ``QBITTORRENT_USERNAME``, ``QBITTORRENT_PASSWORD``,
-  ``QBITTORRENT_API_KEY``, ``QBITTORRENT_CATEGORY``, ``QBITTORRENT_SAVE_PATH``
+  ``QBITTORRENT_API_KEY``, ``QBITTORRENT_CATEGORY``, ``QBITTORRENT_SAVE_PATH``,
+  ``QBITTORRENT_STALL_TIMEOUT``, ``QBITTORRENT_COMPLETION_TIMEOUT``
 * optional ``SPOTIFY_CLIENT_ID`` / ``SPOTIFY_CLIENT_SECRET``
 
 The old Qobuz/Tidal/Deezer streaming environment variables are not read
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import logging
+import math
 import os
 import sys
 import tempfile
@@ -61,6 +63,7 @@ from jukebox.torrent import (
     QBittorrentClient,
     QBittorrentConfig,
     choose,
+    diagnose,
     parse_release,
     plan,
     redact,
@@ -99,6 +102,14 @@ ENV_QBIT_PASSWORD = "QBITTORRENT_PASSWORD"
 ENV_QBIT_API_KEY = "QBITTORRENT_API_KEY"
 ENV_QBIT_CATEGORY = "QBITTORRENT_CATEGORY"
 ENV_QBIT_SAVE_PATH = "QBITTORRENT_SAVE_PATH"
+ENV_QBIT_STALL_TIMEOUT = "QBITTORRENT_STALL_TIMEOUT"
+ENV_QBIT_COMPLETION_TIMEOUT = "QBITTORRENT_COMPLETION_TIMEOUT"
+
+#: Stop waiting on a torrent after this long without a completed piece and
+#: move on to the next candidate.  Zero disables the check.
+DEFAULT_STALL_TIMEOUT = 300.0
+#: Hard cap on one torrent's wall-clock download time.
+DEFAULT_COMPLETION_TIMEOUT = 3600.0
 
 
 # ---------------------------------------------------------------------------
@@ -122,6 +133,8 @@ class ClientSettings:
     api_key: str | None
     category: str | None
     save_path: str | None
+    stall_timeout: float = DEFAULT_STALL_TIMEOUT
+    completion_timeout: float = DEFAULT_COMPLETION_TIMEOUT
 
 
 def _text(value: str | None) -> str | None:
@@ -191,7 +204,51 @@ def client_settings(
         api_key=_pick(args.qbittorrent_api_key, ENV_QBIT_API_KEY, source),
         category=_pick(args.qbittorrent_category, ENV_QBIT_CATEGORY, source),
         save_path=_pick(args.qbittorrent_save_path, ENV_QBIT_SAVE_PATH, source),
+        stall_timeout=_seconds(
+            args.qbittorrent_stall_timeout,
+            ENV_QBIT_STALL_TIMEOUT,
+            source,
+            default=DEFAULT_STALL_TIMEOUT,
+            allow_zero=True,
+        ),
+        completion_timeout=_seconds(
+            args.qbittorrent_completion_timeout,
+            ENV_QBIT_COMPLETION_TIMEOUT,
+            source,
+            default=DEFAULT_COMPLETION_TIMEOUT,
+            allow_zero=False,
+        ),
     )
+
+
+def _seconds(
+    flag: float | None,
+    variable: str,
+    environ: Mapping[str, str],
+    *,
+    default: float,
+    allow_zero: bool,
+) -> float:
+    """Resolve a timeout flag, then its environment variable, then a default."""
+
+    value = flag
+    if value is None:
+        raw = _text(environ.get(variable))
+        if raw is not None:
+            try:
+                value = float(raw)
+            except ValueError:
+                raise ValueError(
+                    f"{variable} must be a number of seconds"
+                ) from None
+    if value is None:
+        return default
+    if not math.isfinite(value):
+        raise ValueError(f"{variable} must be a finite number of seconds")
+    if value < 0 or (not allow_zero and value <= 0):
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{variable} must be {qualifier}")
+    return float(value)
 
 
 def missing_indexer(settings: IndexerSettings) -> list[str]:
@@ -245,6 +302,8 @@ def build_client(settings: ClientSettings) -> QBittorrentClient:
             api_key=settings.api_key,
             category=settings.category,
             save_path=settings.save_path,
+            stall_timeout=settings.stall_timeout or None,
+            completion_timeout=settings.completion_timeout,
         )
     )
 
@@ -802,6 +861,14 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help=(
+            "check the qBittorrent settings that limit download speed and"
+            " exit; needs no indexer and no URLs"
+        ),
+    )
+    parser.add_argument(
         "--no-lyrics",
         action="store_true",
         help="do not save .lrc lyric files alongside tracks",
@@ -835,6 +902,24 @@ def _parser() -> argparse.ArgumentParser:
     service.add_argument("--qbittorrent-api-key", default=None)
     service.add_argument("--qbittorrent-category", default=None)
     service.add_argument("--qbittorrent-save-path", default=None)
+    service.add_argument(
+        "--qbittorrent-stall-timeout",
+        type=float,
+        default=None,
+        help=(
+            "seconds without a completed piece before the next release is"
+            f" tried; 0 disables (default: {DEFAULT_STALL_TIMEOUT:g})"
+        ),
+    )
+    service.add_argument(
+        "--qbittorrent-completion-timeout",
+        type=float,
+        default=None,
+        help=(
+            "hard limit in seconds for one torrent; raise it for large"
+            f" Hi-Res packs (default: {DEFAULT_COMPLETION_TIMEOUT:g})"
+        ),
+    )
     return parser
 
 
@@ -861,6 +946,40 @@ def _close(component: Any) -> None:
             close()
         except Exception:  # noqa: BLE001 - shutdown is best effort
             pass
+
+
+def _doctor(client_config: ClientSettings, max_parallel: int) -> int:
+    """Print qBittorrent's speed-affecting settings; 1 if something warns."""
+
+    missing = missing_client(client_config)
+    if missing:
+        for name in missing:
+            print(f"error: missing {name}", file=sys.stderr)
+        return 2
+
+    client: Any | None = None
+    try:
+        client = build_client(client_config)
+        version = client.version()
+        findings = diagnose(client, max_parallel=max_parallel)
+    except Exception as error:  # noqa: BLE001 - startup boundary
+        print(f"error: cannot check qBittorrent: {error}", file=sys.stderr)
+        return 2
+    finally:
+        if client is not None:
+            _close(client)
+
+    origin = getattr(client, "origin", None)
+    print(f"qBittorrent {version}" + (f" at {origin}" if origin else ""))
+    for finding in findings:
+        print(f"{finding.status.upper():5} {finding.label}: {finding.detail}")
+    problems = sum(1 for finding in findings if finding.is_problem)
+    oks = len(findings) - problems
+    print(
+        f"summary: {oks} ok, {problems} warning(s);"
+        " fix the warnings above to raise throughput"
+    )
+    return 1 if problems else 0
 
 
 # ---------------------------------------------------------------------------
@@ -907,6 +1026,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+
+    if args.doctor:
+        return _doctor(client_config, args.max_parallel)
 
     # Validation happens before any adapter, indexer or metadata request is
     # constructed, so a missing variable fails without touching a URL.

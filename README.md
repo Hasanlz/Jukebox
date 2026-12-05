@@ -108,6 +108,9 @@ jukebox https://open.qobuz.com/track/25273041 --dir ~/Music
 # Preview what would be selected; no torrent is added and no file is written
 jukebox https://tidal.com/album/180042924 --dry-run
 
+# Diagnose the qBittorrent settings that cap download speed
+jukebox --doctor
+
 # Resume the queue without re-reading any URLs
 jukebox --dir ~/Music
 ```
@@ -127,6 +130,7 @@ jukebox --dir ~/Music
 | `--limit` | none | Download at most this many tracks this run; the rest stay queued |
 | `--max-parallel` | `3` | Acquisitions to download at once (1–16) |
 | `--keep-torrents` | off | Leave completed torrents seeding after import; default removes them with their data |
+| `--doctor` | off | Check the qBittorrent settings that limit download speed and exit; needs no indexer |
 | `--dry-run` | off | Resolve metadata, search, and print the selected release and every rejection reason. Adds no torrent, writes no file, needs no qBittorrent |
 | `--no-lyrics` | off | Do not save `.lrc` lyric files |
 | `--no-enrich` | off | Do not fill album metadata missing from a playlist with Deezer's public search |
@@ -146,7 +150,32 @@ Service overrides: `--indexer-url`, `--indexer-api-key`,
 `--indexer-categories`, `--indexer-timeout`, `--qbittorrent-url`,
 `--qbittorrent-username`, `--qbittorrent-password`,
 `--qbittorrent-api-key`, `--qbittorrent-category`,
-`--qbittorrent-save-path`.
+`--qbittorrent-save-path`, `--qbittorrent-stall-timeout`,
+`--qbittorrent-completion-timeout`.
+
+### Download speed
+
+A single torrent's speed is qBittorrent's and the swarm's; Jukebox does not
+throttle it. Throughput across a queue improves in three ways:
+
+- `--max-parallel N` (default 3, maximum 16) downloads N releases at once.
+  qBittorrent's **Maximum active downloads** must be at least N, or the extra
+  torrents only queue inside qBittorrent.
+- `--qbittorrent-stall-timeout` (default 300 s) moves to the next candidate
+  when a torrent completes no new pieces for that long. Pass `0` to wait
+  forever. `QBITTORRENT_STALL_TIMEOUT` sets the same value.
+- `--qbittorrent-completion-timeout` (default 3600 s) is the hard limit for
+  one torrent; raise it for large Hi-Res packs. The `QBITTORRENT_COMPLETION_TIMEOUT`
+  environment variable sets the same value.
+
+`jukebox --doctor` reads qBittorrent's preferences and reports the usual
+silent caps: a global download limit, alternative (turtle) speed limits,
+`max_active_downloads` below `--max-parallel`, disabled DHT/PeX/LSD, and a
+firewalled listen port. It exits nonzero when it finds something to fix.
+
+In qBittorrent itself, also check the listening port (UPnP or a forwarded
+port behind a VPN) and disabled DHT/PeX/LSD; an unreachable port or missing
+peer discovery is the most common cause of a slow swarm.
 
 ## Quality policy
 

@@ -80,6 +80,56 @@ def test_empty_categories_fall_back_to_defaults():
     )
 
 
+def test_download_timeouts_round_trip(tmp_path):
+    path = tmp_path / "settings.json"
+    settings = Settings(
+        qbittorrent_stall_timeout=90,
+        qbittorrent_completion_timeout=7200,
+    )
+
+    save(settings, path)
+    loaded = load(path)
+
+    assert loaded.qbittorrent_stall_timeout == 90
+    assert loaded.qbittorrent_completion_timeout == 7200
+    assert Settings().qbittorrent_stall_timeout == 300
+    assert Settings().qbittorrent_completion_timeout == 3600
+
+
+def test_invalid_download_timeouts_fall_back_safely(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "qbittorrent_stall_timeout": -5,
+                "qbittorrent_completion_timeout": 0,
+            }
+        )
+    )
+
+    settings = load(path)
+
+    assert settings.qbittorrent_stall_timeout == 0
+    assert settings.qbittorrent_completion_timeout == 3600
+
+
+def test_build_client_passes_download_timeouts():
+    client = login.build_client(
+        Settings(
+            qbittorrent_url="http://qbit:8080",
+            qbittorrent_username="admin",
+            qbittorrent_password="secret",
+            qbittorrent_stall_timeout=0,
+            qbittorrent_completion_timeout=7200,
+        )
+    )
+    try:
+        assert client._config.stall_timeout is None
+        assert client._config.completion_timeout == 7200
+    finally:
+        client.close()
+
+
 def test_wrong_typed_old_values_are_ignored(tmp_path):
     path = tmp_path / "settings.json"
     path.write_text(

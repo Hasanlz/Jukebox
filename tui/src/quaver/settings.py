@@ -14,6 +14,7 @@ written with mode ``0600``.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -53,6 +54,11 @@ class Settings:
     qbittorrent_api_key: str = ""
     qbittorrent_category: str = ""
     qbittorrent_save_path: str = ""
+    # Seconds without a completed piece before trying the next release.
+    # Zero disables the stall check; the TUI/CLI turn zero into ``None``.
+    qbittorrent_stall_timeout: float = 300.0
+    # Hard wall-clock limit for one torrent.
+    qbittorrent_completion_timeout: float = 3600.0
 
 
 def _path() -> Path:
@@ -124,6 +130,15 @@ def load(path: Path | None = None) -> Settings:
         settings.quality = "hires"
     if settings.metadata_platform not in PLATFORM_VALUES:
         settings.metadata_platform = DEFAULT_METADATA_PLATFORM
+    if settings.qbittorrent_stall_timeout < 0 or not math.isfinite(
+        settings.qbittorrent_stall_timeout
+    ):
+        settings.qbittorrent_stall_timeout = 0.0
+    if (
+        settings.qbittorrent_completion_timeout <= 0
+        or not math.isfinite(settings.qbittorrent_completion_timeout)
+    ):
+        settings.qbittorrent_completion_timeout = 3600.0
     return settings
 
 
