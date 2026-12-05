@@ -51,7 +51,10 @@ def make_release(
 ) -> Release:
     """Parse ``title`` exactly as the indexer path would, then wrap it."""
 
-    parsed = parse_release(title).as_dict()
+    categories = tuple(kwargs.get("categories") or ())
+    parsed = parse_release(
+        title, Release(title=title, categories=categories)
+    ).as_dict()
     if duration is not None:
         parsed["duration_seconds"] = duration
     quality = parsed.get("quality")
@@ -851,3 +854,74 @@ def test_candidate_cache_keys_on_normalized_query():
     assert cache.get("album remastered") == releases
     assert "ALBUM-REMASTERED" in cache
     assert len(cache) == 1
+
+
+def test_lossless_category_makes_a_codec_less_scene_name_selectable():
+    wanted = track(
+        title="Heartless",
+        artist="Kanye West",
+        album_name="808s & Heartbreak",
+        year=2008,
+    )
+    pack = make_release(
+        "Kanye West - 2008 - 808s & Heartbreak-PatruDoi",
+        seeders=4,
+        categories=("3040",),
+        size=292_000_000,
+    )
+    mp3 = make_release(
+        "Kanye West - 808s & Heartbreak (2008) Mp3 320kbps [PMEDIA]",
+        seeders=7,
+        size=130_000_000,
+    )
+
+    selection = choose([mp3, pack], wanted, Quality.HIRES_192)
+
+    assert selection.selected
+    assert selection.selected[0].release is pack
+    assert any(entry.reason == LOSSY for entry in selection.rejected)
+
+
+def test_year_prefixed_24_192_vinyl_outranks_a_24_48_web_flac():
+    wanted = track(
+        title="Numb",
+        artist="Linkin Park",
+        album_name="Meteora",
+        year=2003,
+    )
+    vinyl = make_release(
+        "2003 Linkin Park Meteora [German Vinyl 24 192 FLAC][marmalin]",
+        seeders=1,
+        categories=("3040",),
+        size=1_620_000_000,
+    )
+    web = make_release(
+        "Linkin Park - Meteora (2003) [FLAC 24-48]",
+        seeders=125,
+        size=700_000_000,
+    )
+
+    selection = choose([web, vinyl], wanted, Quality.HIRES_192)
+
+    assert selection.selected[0].release is vinyl
+    assert selection.selected[0].quality is Quality.HIRES_192
+
+
+def test_bare_24_96_spec_with_a_lossless_category_is_hires():
+    wanted = track(
+        title="Numb",
+        artist="Linkin Park",
+        album_name="Meteora",
+        year=2003,
+    )
+    deluxe = make_release(
+        "Linkin Park - Meteora (Deluxe Version) [24-96]",
+        seeders=8,
+        categories=("3040",),
+        size=900_000_000,
+    )
+
+    selection = choose([deluxe], wanted, Quality.HIRES_192)
+
+    assert selection.selected
+    assert selection.selected[0].quality is Quality.HIRES_96

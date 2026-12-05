@@ -1164,3 +1164,76 @@ def test_unbracketed_depth_rate_does_not_leave_khz_in_album(title, depth, rate):
 
 
 
+
+
+# ---------------------------------------------------------------------------
+# Lossless releases whose name omits the codec token, and scene years
+# ---------------------------------------------------------------------------
+
+def test_lossless_category_rescues_a_title_without_a_codec_token():
+    # The Pirate Bay's 808s & Heartbreak FLAC rip is titled
+    # "Artist - Year - Album-GROUP"; the codec is only in the Torznab
+    # category (3040 = Audio/Lossless).
+    release = Release(
+        title="Kanye West - 2008 - 808s & Heartbreak-PatruDoi",
+        categories=("3040",),
+    )
+    parsed = parse_release(release.title, release)
+
+    assert parsed.artist == "Kanye West"
+    assert parsed.album == "808s & Heartbreak"
+    assert parsed.year == 2008
+    assert parsed.format == "FLAC"
+    assert parsed.quality is None  # no bit depth/rate in the name
+    assert "format_from_category" in parsed.warnings
+    assert "unknown_flac_spec" in parsed.warnings
+
+
+def test_lossless_category_is_not_used_when_the_title_names_mp3():
+    release = Release(
+        title="Kanye West - 808s & Heartbreak (2008) Mp3 320kbps [PMEDIA]",
+        categories=("3040",),
+    )
+    parsed = parse_release(release.title, release)
+
+    assert parsed.format == "MP3"
+    assert parsed.quality is Quality.LOSSY
+    assert "format_from_category" not in parsed.warnings
+
+
+def test_lossless_category_is_not_used_when_mp3_category_also_present():
+    release = Release(
+        title="Kanye West - 2008 - 808s & Heartbreak-PatruDoi",
+        categories=("3010", "3040"),
+    )
+    parsed = parse_release(release.title, release)
+
+    assert parsed.format is None
+    assert "unsupported_format" in parsed.warnings
+
+
+def test_year_between_hyphens_is_release_metadata_without_a_codec_token():
+    parsed = parse("Kanye West - 2008 - 808s & Heartbreak-PatruDoi")
+    assert parsed.year == 2008
+    assert parsed.artist == "Kanye West"
+    assert parsed.album == "808s & Heartbreak"
+
+
+def test_year_prefixed_vinyl_name_strips_info_and_uploader_brackets():
+    parsed = parse(
+        "2003 Linkin Park Meteora [German Vinyl 24 192 FLAC][marmalin]"
+    )
+    assert parsed.artist is None
+    assert parsed.album == "Linkin Park Meteora"
+    assert parsed.year == 2003
+    assert parsed.format == "FLAC"
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate == 192.0
+    assert parsed.quality == Quality.HIRES_192
+
+
+def test_space_separated_depth_rate_pair_is_a_hires_spec():
+    parsed = parse("Linkin Park - Meteora (2003) FLAC 24 192")
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate == 192.0
+    assert parsed.quality == Quality.HIRES_192

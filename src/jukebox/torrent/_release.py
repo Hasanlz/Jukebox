@@ -106,6 +106,14 @@ _DEPTH_RATE_RE = re.compile(
     r"(\d{2,3}(?:\.\d+)?)\s*(?:k?hz)?(?!\d)",
     re.IGNORECASE,
 )
+# "24 192" / "24 96": a bare space-separated depth/rate pair.  Common in
+# vinyl-rip names ("Meteora [German Vinyl 24 192 FLAC]").  Only trusted when
+# the name already names FLAC, so a track number cannot become a spec.
+_SPACED_DEPTH_RATE_RE = re.compile(
+    r"(?<!\d)(16|24|32)\s+"
+    r"(384|352\.8|192|176\.4|96|88\.2|48|44\.1)(?!\d)",
+    re.IGNORECASE,
+)
 # 24bit, 24 bits
 _BIT_DEPTH_RE = re.compile(r"(?<!\d)(16|24|32)\s*(?:bit|bits)(?!\w)", re.IGNORECASE)
 # 96kHz, 44.1 kHz, 192hz
@@ -293,6 +301,7 @@ _EDITIONS_CASEFOLD = {name.casefold() for name in _EDITIONS}
 _SCENE_REMOVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     *(pattern for _, pattern in _FORMATS),
     _DEPTH_RATE_RE,
+    _SPACED_DEPTH_RATE_RE,
     _BIT_DEPTH_RE,
     _SAMPLE_RATE_RE,
     _BITRATE_RE,
@@ -460,6 +469,15 @@ def _parse_release(title: str, release: Release | None) -> ParsedRelease:
     not_music = _is_not_music(raw, categories)
 
     fmt = _extract_format(raw)
+    format_from_category = False
+    if fmt is None and _category_lossless_hint(categories):
+        # A lossless category plus no codec in the name is almost always a
+        # FLAC scene release whose uploader omitted the token
+        # ("Artist - Year - Album-GROUP").  Treat FLAC as the assumed codec;
+        # the importer probes the bytes and rejects anything else before
+        # import.  The warning keeps the assumption visible.
+        fmt = "FLAC"
+        format_from_category = True
     media = _extract_media(raw)
     year = _extract_year(raw)
     editions = _extract_editions(raw)
@@ -496,9 +514,12 @@ def _parse_release(title: str, release: Release | None) -> ParsedRelease:
         not_music=not_music,
     )
     parsed = replace(parsed, quality=classify_quality(parsed))
+    warnings = _warnings(parsed, raw)
+    if format_from_category:
+        warnings = (*warnings, "format_from_category")
     parsed = replace(
         parsed,
-        warnings=_warnings(parsed, raw),
+        warnings=tuple(dict.fromkeys(warnings)),
         confidence=_confidence(parsed),
     )
     return parsed
@@ -529,6 +550,33 @@ def _categories_of(release: Release | None) -> tuple[str, ...]:
         return tuple(str(value) for value in values)
     except Exception:
         return ()
+
+
+# Torznab music category codes.  3010 is MP3 and 3040 is lossless.  The code
+# is only a hint when the title names no codec at all: a title that says
+# "MP3" must never be promoted by a lossless category.
+_MP3_CATEGORY_CODE = "3010"
+_LOSSLESS_CATEGORY_CODE = "3040"
+
+
+def _category_lossless_hint(categories: tuple[str, ...]) -> bool:
+    """Whether the provider category says "lossless" and nothing contradicts.
+
+    Numeric codes win when the feed supplies them; otherwise fall back to the
+    category names some Jackett/Prowlarr feeds emit.
+    """
+    if not categories:
+        return False
+    codes = {value.strip() for value in categories if value.strip().isdigit()}
+    if codes:
+        return (
+            _LOSSLESS_CATEGORY_CODE in codes
+            and _MP3_CATEGORY_CODE not in codes
+        )
+    text = " ".join(categories).casefold()
+    if "mp3" in text:
+        return False
+    return "lossless" in text or "flac" in text
 
 
 # -- field extraction --------------------------------------------------------
@@ -564,6 +612,16 @@ def _extract_year(raw: str) -> int | None:
             bracket_years.append(int(year_match.group(1)))
     if bracket_years:
         return bracket_years[0]
+
+    # "Artist - 2019 - Album" / "Artist - Album - 2019 - GROUP": the year is
+    # its own hyphen-delimited field (spaces around the hyphen).  This shape
+    # carries no codec token, so the space-delimited fallback below cannot
+    # prove the year is metadata; the delimiters already do.
+    for match in _YEAR_RE.finditer(raw):
+        if re.search(r"[-–—_.]\s*$", raw[: match.start()]) and re.match(
+            r"\s*[-–—_.]", raw[match.end() :]
+        ):
+            return int(match.group(1))
 
     # Scene-style year: a separator, not merely a space, delimits it.
     for match in _YEAR_RE.finditer(raw):
@@ -645,6 +703,11 @@ def _extract_audio_specs(
     depth_rate = None
     for match in _DEPTH_RATE_RE.finditer(raw):
         depth_rate = match
+    if depth_rate is None and fmt == "FLAC":
+        overall = None
+        for match in _SPACED_DEPTH_RATE_RE.finditer(raw):
+            overall = match
+        depth_rate = overall
     if depth_rate is not None:
         bit_depth = int(depth_rate.group(1))
         sample_rate = float(depth_rate.group(2))
@@ -853,6 +916,7 @@ def _split_artist_album(
         album = _clean_piece(
             _strip_info_tokens(cleaned[separator.end() :], year=year, remove_year=True)
         )
+        album = _strip_scene_tail_tag(album)
         if release_type:
             album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
         return artist, album
@@ -862,6 +926,7 @@ def _split_artist_album(
     album = _clean_piece(
         _strip_info_tokens(cleaned, year=year, remove_year=True)
     )
+    album = _strip_scene_tail_tag(album)
     if release_type:
         album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
     return None, album
@@ -934,8 +999,27 @@ def _is_year_token(token: str) -> bool:
     return bool(re.fullmatch(r"(?:19|20)\d{2}", token))
 
 
+# "…[FLAC 24-192][marmalin]" / "…[PMEDIA][GROUP]": the bracket directly after
+# another bracket and at the end of the name is an uploader tag, not a title.
+_ADJACENT_UPLOADER_BRACKET_RE = re.compile(
+    r"^(?P<base>.*[\)\]])\s*[\(\[](?P<tag>[A-Za-z][A-Za-z0-9]{3,23})[\)\]]\s*$"
+)
+
+
+def _strip_uploader_bracket(text: str) -> str:
+    match = _ADJACENT_UPLOADER_BRACKET_RE.match(text)
+    if match is None:
+        return text
+    tag = match.group("tag")
+    if tag.casefold() in _EDITIONS_CASEFOLD:
+        return text
+    if _INFO_FILLER_RE.fullmatch(tag):
+        return text
+    return match.group("base")
+
+
 def _remove_info_brackets(raw: str) -> str:
-    text = raw
+    text = _strip_uploader_bracket(raw)
     for _ in range(4):
         updated = _BRACKET_RE.sub(
             lambda match: " " if _bracket_is_info(match.group(1)) else match.group(0),
@@ -948,6 +1032,12 @@ def _remove_info_brackets(raw: str) -> str:
 
 
 def _bracket_is_info(content: str) -> bool:
+    # A bracket that carries a codec/spec/media token is release metadata even
+    # when it also holds a word we do not model ("[German Vinyl 24 192 FLAC]",
+    # "[HDTracks 24-48 FLAC]").  Without this the stray words stay in the
+    # album title and the release fails the album gate.
+    if _has_technical_token(content):
+        return True
     text = _YEAR_RE.sub(" ", content)
     text = _strip_info_tokens(text)
     text = _INFO_FILLER_RE.sub(" ", text)
@@ -1008,6 +1098,33 @@ def _strip_edition_tail(text: str) -> str:
         if not cleaned:
             break
     return cleaned
+
+
+# "808s & Heartbreak-PatruDoi": a hyphenated mixed-case tail after a
+# multi-word album is the uploader tag, not part of the album name.  The
+# leading album must contain a space so a one-word compound
+# ("Spider-Man", "Part-II") is left alone.
+_SCENE_TAIL_TAG_RE = re.compile(
+    r"^(?P<album>.+?\s.*?)-(?P<tag>[A-Za-z][A-Za-z0-9]{3,23})$"
+)
+
+
+def _strip_scene_tail_tag(album: str | None) -> str | None:
+    if not album:
+        return album
+    match = _SCENE_TAIL_TAG_RE.match(album)
+    if match is None:
+        return album
+    tag = match.group("tag")
+    if tag.isupper():
+        # ALL-CAPS scene groups are already peeled off as the explicit group;
+        # an all-caps tail here is more likely part of a compound title.
+        return album
+    if tag.casefold() in _EDITIONS_CASEFOLD:
+        return album
+    if _INFO_FILLER_RE.fullmatch(tag) or _is_technical_token(tag):
+        return album
+    return _clean_piece(match.group("album")) or album
 
 
 def _clean_piece(text: str | None) -> str | None:
