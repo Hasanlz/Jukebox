@@ -10,15 +10,18 @@ import logging
 import httpx
 import pytest
 
-from jukebox.domain import Track
+from jukebox.domain import Release, Track
 from jukebox.queue import InMemoryQueue, SqliteQueue
 from jukebox.queue._model import Candidate, WantedOccurrence, release_to_dict
 from jukebox.torrent import (
     DEFAULT_CATEGORIES,
     IndexerError,
     LiveTorznab,
+    LiveTorznabPool,
     parse_torznab,
     redact,
+    split_indexer_urls,
+    torznab_from_url,
 )
 
 SECRET = "s3cr3t-indexer-key"
@@ -621,3 +624,108 @@ def test_caps_reports_a_non_torznab_document():
 
     with pytest.raises(IndexerError, match="capabilities"):
         client.caps()
+
+
+# ---------------------------------------------------------------------------
+# Multiple endpoints (Prowlarr exposes one endpoint per indexer)
+# ---------------------------------------------------------------------------
+
+
+class FakeIndexer:
+    def __init__(self, releases=(), error: Exception | None = None) -> None:
+        self.releases = list(releases)
+        self.error = error
+        self.queries: list[str] = []
+
+    def search(self, query, categories=None, limit=None):
+        self.queries.append(query)
+        if self.error is not None:
+            raise self.error
+        return list(self.releases)
+
+
+def plain_release(title: str, info_hash: str, seeders: int = 1) -> Release:
+    return Release(title=title, info_hash=info_hash, seeders=seeders)
+
+
+def test_split_indexer_urls_accepts_newlines_and_semicolons():
+    single = "http://prowlarr:9696/4/api"
+    assert split_indexer_urls(single) == (single,)
+    assert split_indexer_urls("") == ()
+    assert split_indexer_urls(None) == ()
+
+    two = "http://prowlarr:9696/4/api\nhttp://prowlarr:9696/2/api"
+    assert split_indexer_urls(two) == (
+        "http://prowlarr:9696/4/api",
+        "http://prowlarr:9696/2/api",
+    )
+
+    many = "http://a/1/api;http://a/2/api  http://a/3/api"
+    assert split_indexer_urls(many) == (
+        "http://a/1/api",
+        "http://a/2/api",
+        "http://a/3/api",
+    )
+
+
+def test_split_indexer_urls_keeps_commas_inside_a_query():
+    # A pasted Torznab URL may carry cat=3000,3010; that comma is not an
+    # endpoint separator.
+    url = "http://prowlarr:9696/1/api?cat=3000,3010"
+    assert split_indexer_urls(url) == (url,)
+
+
+def test_pool_searches_every_endpoint_and_merges_the_results():
+    first = FakeIndexer([plain_release("One", HASH_A)])
+    second = FakeIndexer([plain_release("Two", HASH_B)])
+    pool = LiveTorznabPool([first, second])
+
+    releases = pool.search("Album")
+
+    assert {release.title for release in releases} == {"One", "Two"}
+    assert first.queries == ["Album"]
+    assert second.queries == ["Album"]
+
+
+def test_pool_deduplicates_the_same_info_hash():
+    healthier = plain_release("Same", HASH_A, seeders=20)
+    weaker = plain_release("Same", HASH_A, seeders=2)
+    pool = LiveTorznabPool(
+        [FakeIndexer([weaker]), FakeIndexer([healthier])]
+    )
+
+    releases = pool.search("Album")
+
+    assert len(releases) == 1
+    assert releases[0].seeders == 20
+
+
+def test_one_dead_endpoint_does_not_hide_the_healthy_one():
+    dead = FakeIndexer(error=IndexerError("indexer error: HTTP 429"))
+    alive = FakeIndexer([plain_release("Kept", HASH_A)])
+    pool = LiveTorznabPool([dead, alive])
+
+    releases = pool.search("Album")
+
+    assert [release.title for release in releases] == ["Kept"]
+
+
+def test_pool_raises_only_when_every_endpoint_fails():
+    dead_one = FakeIndexer(error=IndexerError("indexer error: HTTP 429"))
+    dead_two = FakeIndexer(error=IndexerError("indexer error: HTTP 500"))
+    pool = LiveTorznabPool([dead_one, dead_two])
+
+    with pytest.raises(IndexerError, match="429"):
+        pool.search("Album")
+
+
+def test_torznab_from_url_returns_a_single_client_or_a_pool():
+    one = torznab_from_url(PROWLARR_URL, SECRET)
+    assert isinstance(one, LiveTorznab)
+    one.close()
+
+    pool = torznab_from_url(
+        f"{PROWLARR_URL}\nhttp://prowlarr:9696/2/api", SECRET
+    )
+    assert isinstance(pool, LiveTorznabPool)
+    pool.close()

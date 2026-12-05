@@ -65,13 +65,13 @@ from jukebox.torrent import (
     ImportOptions,
     IndexerError,
     LibraryImporter,
-    LiveTorznab,
     QBittorrentClient,
     QBittorrentConfig,
     choose,
     plan,
     redact,
     search_queries,
+    torznab_from_url,
 )
 from jukebox.torrent._match import CandidateCache, Selection
 
@@ -1791,7 +1791,7 @@ Screen {
             and settings.indexer_url.strip()
             and settings.indexer_api_key.strip()
         ):
-            indexer = LiveTorznab(
+            indexer = torznab_from_url(
                 settings.indexer_url.strip(),
                 settings.indexer_api_key.strip(),
                 categories=indexer_categories(settings),

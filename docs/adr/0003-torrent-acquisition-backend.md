@@ -43,13 +43,15 @@ API. The client is written behind a `TorrentClient` protocol so another
 client can be added later, but no BitTorrent client or DHT crawler is built
 in.
 
-### 3. One Torznab endpoint
+### 3. One or more Torznab endpoints
 
-Indexer access goes through a single Torznab endpoint served by Prowlarr or
-Jackett. Both Prowlarr's per-indexer URL and Jackett's all-indexers URL work.
-The tool does not scrape individual torrent sites: the aggregator owns
-per-site authentication and markup, and its API key is the only indexer
-secret we handle.
+Indexer access goes through Torznab endpoints served by Prowlarr or Jackett.
+Both Prowlarr's per-indexer URL and Jackett's all-indexers URL work. Because
+Prowlarr has no all-indexers Torznab feed, the configuration may list several
+per-indexer URLs (newline- or semicolon-separated); a pool searches all of
+them and merges the results by info hash. The tool does not scrape individual
+torrent sites: the aggregator owns per-site authentication and markup, and its
+API key is the only indexer secret we handle.
 
 ### 4. Metadata-only platforms
 

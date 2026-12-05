@@ -49,8 +49,9 @@ locale-prefixed paths.
 ### Requirements
 
 - A reachable qBittorrent Web UI (`QBITTORRENT_URL`) with credentials.
-- A Torznab endpoint (`TORRENT_INDEXER_URL`) and API key. Prowlarr's
-  per-indexer Torznab URL and Jackett's all-indexers Torznab URL both work.
+- One or more Torznab endpoints (`TORRENT_INDEXER_URL`, newline- or
+  semicolon-separated) and an API key. Prowlarr's per-indexer Torznab URLs and
+  Jackett's all-indexers Torznab URL both work.
 - No Qobuz, Tidal, or Deezer subscription, login, token, or ARL.
 - Optional Spotify client credentials may enrich metadata (full track objects
   and artist discographies); the public embed path must still work without them.

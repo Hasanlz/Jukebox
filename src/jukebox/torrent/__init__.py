@@ -19,9 +19,12 @@ from jukebox.torrent._indexer import (
     DEFAULT_CATEGORIES,
     IndexerError,
     LiveTorznab,
+    LiveTorznabPool,
     TorznabIndexer,
     parse_torznab,
     redact,
+    split_indexer_urls,
+    torznab_from_url,
 )
 from jukebox.torrent._match import (
     MATCH_THRESHOLD,
@@ -89,6 +92,7 @@ __all__ = [
     "IndexerError",
     "LibraryImporter",
     "LiveTorznab",
+    "LiveTorznabPool",
     "MATCH_THRESHOLD",
     "MAX_CONSECUTIVE_FAILURES",
     "MAX_PARALLEL",
@@ -129,4 +133,6 @@ __all__ = [
     "score_album",
     "score_track",
     "search_queries",
+    "split_indexer_urls",
+    "torznab_from_url",
 ]

@@ -56,9 +56,9 @@ Set the services as environment variables (flags can override them):
 
 | Variable | Meaning |
 |---|---|
-| `TORRENT_INDEXER_URL` | Torznab endpoint, e.g. `http://prowlarr:9696/1/api` |
+| `TORRENT_INDEXER_URL` | Torznab endpoint(s), e.g. `http://prowlarr:9696/1/api`; separate several with newlines or semicolons |
 | `TORRENT_INDEXER_API_KEY` | Torznab API key |
-| `TORRENT_INDEXER_CATEGORIES` | Comma-separated categories (default `3000,3010,3040`) |
+| `TORRENT_INDEXER_CATEGORIES` | Comma-separated categories (default `3000,3010,3040`); use the union when endpoints differ |
 | `TORRENT_INDEXER_TIMEOUT` | Request timeout in seconds (default `30`) |
 | `QBITTORRENT_URL` | qBittorrent Web UI URL, e.g. `http://qbit:8080` |
 | `QBITTORRENT_USERNAME` | qBittorrent username |
@@ -69,7 +69,13 @@ Set the services as environment variables (flags can override them):
 | `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` | Optional Spotify metadata enrichment |
 
 Prowlarr's per-indexer Torznab URL and Jackett's all-indexers Torznab URL both
-work. Nothing reads `QOBUZ_EMAIL`, `QOBUZ_PASSWORD`,
+work. Prowlarr has no all-indexers feed, so `TORRENT_INDEXER_URL` also accepts
+several endpoints separated by newlines or semicolons; jukebox searches all of
+them in one run and deduplicates by info hash. When the endpoints use different
+category codes (TorrentsCSV uses `8000` while the others use `3000,3010,3040`),
+set `TORRENT_INDEXER_CATEGORIES` to the union.
+
+Nothing reads `QOBUZ_EMAIL`, `QOBUZ_PASSWORD`,
 `QOBUZ_USER_AUTH_TOKEN`, `DEEZER_ARL` or any other music-platform credential.
 
 ## Usage

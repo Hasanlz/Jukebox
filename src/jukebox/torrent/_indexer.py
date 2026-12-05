@@ -13,6 +13,12 @@ Two endpoint shapes are supported by passing the URL the aggregator documents:
 * Prowlarr per-indexer: ``http://prowlarr:9696/<id>/api``
 * Jackett all-indexers: ``http://jackett:9117/api/v2.0/indexers/all/results/torznab/api``
 
+A single ``TORRENT_INDEXER_URL`` may name several endpoints, separated by
+whitespace or semicolons.  Prowlarr exposes one endpoint per indexer rather
+than an aggregate feed, so :class:`LiveTorznabPool` searches all of them and
+merges the results (deduplicated by info hash).  Set the categories to the
+union of the endpoints' music categories when they differ.
+
 The API key is a request parameter, never part of the stored endpoint.  It is
 also scrubbed from every URL and raw payload a release carries, so it cannot
 leak into logs, exceptions or the queue.  Tracker ``passkey`` values are kept
@@ -319,6 +325,149 @@ class LiveTorznab:
         if self._api_key:
             params["apikey"] = self._api_key
         return params
+
+
+class LiveTorznabPool:
+    """Search several Torznab endpoints and merge their releases.
+
+    Prowlarr exposes one Torznab endpoint per indexer; unlike Jackett it has
+    no all-indexers feed.  The pool lets a single run cover every configured
+    indexer instead of silently settling for whichever one the user picked.
+
+    A transport or rate-limit failure on one endpoint does not hide results
+    from the others.  The search only raises when *every* endpoint fails, so
+    a single dead tracker cannot fail a whole acquisition.
+    """
+
+    def __init__(self, indexers: Sequence[TorznabIndexer]) -> None:
+        self._indexers = tuple(indexers)
+        if not self._indexers:
+            raise ValueError("at least one Torznab indexer is required")
+
+    def search(
+        self,
+        query: str,
+        categories: Sequence[str] | None = None,
+        limit: int | None = None,
+    ) -> list[Release]:
+        merged: list[Release] = []
+        errors: list[IndexerError] = []
+        answered = 0
+        for indexer in self._indexers:
+            try:
+                releases = indexer.search(
+                    query, categories=categories, limit=limit
+                )
+            except IndexerError as error:
+                errors.append(error)
+                log.warning(
+                    "torznab endpoint failed, continuing with the rest: %s",
+                    error,
+                )
+                continue
+            answered += 1
+            merged.extend(releases)
+        if answered == 0 and errors:
+            raise errors[0]
+        return _deduplicate(merged)
+
+    def caps(self) -> None:
+        """Validate every endpoint; fail only when none is usable."""
+
+        errors: list[IndexerError] = []
+        checked = 0
+        for indexer in self._indexers:
+            caps = getattr(indexer, "caps", None)
+            if caps is None:
+                continue
+            checked += 1
+            try:
+                caps()
+            except IndexerError as error:
+                errors.append(error)
+                log.warning("torznab capabilities check failed: %s", error)
+        if checked and len(errors) == checked:
+            raise errors[0]
+
+    def authenticated_url(self, url: str | None) -> str | None:
+        """Restore the configured API key in a redacted download URL.
+
+        One API key is shared by every endpoint in this configuration, so the
+        first client that recognises it is enough.  Keeping the hop here means
+        the acquisition layer still sees one indexer-shaped object.
+        """
+
+        if not url:
+            return url
+        for indexer in self._indexers:
+            restore = getattr(indexer, "authenticated_url", None)
+            if restore is None:
+                continue
+            restored = restore(url)
+            if restored != url:
+                return restored
+        restore = getattr(self._indexers[0], "authenticated_url", None)
+        return restore(url) if restore is not None else url
+
+    def close(self) -> None:
+        for indexer in self._indexers:
+            close = getattr(indexer, "close", None)
+            if close is not None:
+                close()
+
+    def __enter__(self) -> LiveTorznabPool:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+_URL_SEPARATOR = re.compile(r"[\s;]+")
+
+
+def split_indexer_urls(value: str | None) -> tuple[str, ...]:
+    """Split a configured endpoint list without touching URL query params.
+
+    Newlines (the natural shape in a shell credentials file) and semicolons
+    separate endpoints.  Commas are deliberately *not* separators: a pasted
+    Torznab URL can carry ``cat=3000,3010`` and must stay one URL.
+    """
+
+    if not value:
+        return ()
+    return tuple(part for part in _URL_SEPARATOR.split(value.strip()) if part)
+
+
+def torznab_from_url(
+    url: str | None,
+    api_key: str = "",
+    *,
+    categories: Sequence[str] = DEFAULT_CATEGORIES,
+    limit: int = 100,
+    timeout: float = 30.0,
+    retries: int = 2,
+) -> TorznabIndexer:
+    """Build one client for a single URL, or a pool for a list.
+
+    The return value only promises the :class:`TorznabIndexer` protocol, so
+    callers do not branch on the endpoint count.
+    """
+
+    endpoints = split_indexer_urls(url)
+    if not endpoints:
+        raise ValueError("a Torznab URL is required")
+    clients = [
+        LiveTorznab(
+            endpoint,
+            api_key,
+            categories=categories,
+            limit=limit,
+            timeout=timeout,
+            retries=retries,
+        )
+        for endpoint in endpoints
+    ]
+    return clients[0] if len(clients) == 1 else LiveTorznabPool(clients)
 
 
 def parse_torznab(payload: bytes | str, *, api_key: str = "") -> list[Release]:

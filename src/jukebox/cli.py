@@ -58,16 +58,17 @@ from jukebox.torrent import (
     ImportedTrack,
     IndexerError,
     LibraryImporter,
-    LiveTorznab,
     ProgressEvent,
     QBittorrentClient,
     QBittorrentConfig,
+    TorznabIndexer,
     choose,
     diagnose,
     parse_release,
     plan,
     redact,
     search_queries,
+    torznab_from_url,
 )
 from jukebox.torrent._match import (
     MATCH_THRESHOLD,
@@ -284,9 +285,11 @@ def missing_client(settings: ClientSettings) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def build_indexer(settings: IndexerSettings) -> LiveTorznab:
-    return LiveTorznab(
-        settings.url or "",
+def build_indexer(settings: IndexerSettings) -> TorznabIndexer:
+    """One endpoint, or a pool when the setting lists several URLs."""
+
+    return torznab_from_url(
+        settings.url,
         settings.api_key or "",
         categories=settings.categories,
         timeout=settings.timeout,
@@ -888,7 +891,14 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     service = parser.add_argument_group("service overrides (override environment)")
-    service.add_argument("--indexer-url", default=None)
+    service.add_argument(
+        "--indexer-url",
+        default=None,
+        help=(
+            "Torznab endpoint; separate several per-indexer URLs with"
+            " newlines or semicolons"
+        ),
+    )
     service.add_argument("--indexer-api-key", default=None)
     service.add_argument(
         "--indexer-categories",

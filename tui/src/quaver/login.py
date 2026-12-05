@@ -21,10 +21,10 @@ from textual.widgets import Button, Input, Label, Select, Static, Switch
 
 from jukebox.torrent import (
     AuthenticationError,
-    LiveTorznab,
     QBittorrentClient,
     QBittorrentConfig,
     TorznabIndexer,
+    torznab_from_url,
 )
 
 from .input import SafeInput
@@ -47,12 +47,12 @@ _PLATFORM_OPTIONS = [
 # ---------------------------------------------------------------------------
 
 
-def build_indexer(settings: Settings) -> LiveTorznab:
+def build_indexer(settings: Settings) -> TorznabIndexer:
     if not settings.indexer_url.strip():
         raise ValueError("Torznab URL is not set")
     if not settings.indexer_api_key.strip():
         raise ValueError("Torznab API key is not set")
-    return LiveTorznab(
+    return torznab_from_url(
         settings.indexer_url.strip(),
         settings.indexer_api_key.strip(),
         categories=indexer_categories(settings),

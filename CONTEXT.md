@@ -59,8 +59,9 @@ A torrent candidate returned by an Indexer, carrying a parsed
 format/quality, health (seeders/peers), size and a magnet or `.torrent` URL.
 
 **Indexer**:
-A Torznab source behind Prowlarr or Jackett. The tool talks to one Torznab
-endpoint; the aggregator owns per-site authentication and markup.
+A Torznab source behind Prowlarr or Jackett. The tool talks to one or more
+Torznab endpoints; a pool searches every configured Prowlarr per-indexer URL
+in one run. The aggregator owns per-site authentication and markup.
 _Avoid_: tracker, scraper
 
 **Selection**:
