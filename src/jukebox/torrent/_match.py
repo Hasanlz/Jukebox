@@ -458,19 +458,29 @@ def _selection_reason(
 def _rank_key(entry: RankedRelease, acquisition: Album | Track | Any) -> tuple:
     """Ascending sort key; lower wins.
 
-    Tuple order is the selection order: tier, bitrate, score+shape, seeders,
-    payload, stable identity.  ``-x`` therefore means "more is better".
+    Tuple order is the selection order: tier, bitrate, sample rate, bit depth,
+    score+shape, seeders, payload, stable identity.  ``-x`` therefore means
+    "more is better".
+
+    The quality ladder has only three rungs, so 24/48 and 24/96 share the
+    ``HIRES_96`` tier.  Without the sample-rate key a 24/48 release with a
+    better year match (or more seeders) wins over a 24/96 master of the same
+    album.  Rate and depth therefore refine a tier before match score does.
     """
 
     tier = int(entry.quality) if entry.quality is not None else -1
     parsed = _parsed(entry.release)
     bitrate = _as_int(parsed.get("bitrate")) or 0
+    sample_rate = _as_float(parsed.get("sample_rate")) or 0.0
+    bit_depth = _as_int(parsed.get("bit_depth")) or 0
     seeders = entry.release.seeders if entry.release.seeders is not None else 0
     size = entry.release.size if entry.release.size is not None else math.inf
     score = entry.score + _shape_bonus(entry.release, acquisition)
     return (
         -tier,
         -bitrate,
+        -sample_rate,
+        -bit_depth,
         -score,
         -seeders,
         size,
@@ -1025,6 +1035,15 @@ def _as_int(value: Any) -> int | None:
         return None
     try:
         return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
     except (TypeError, ValueError):
         return None
 

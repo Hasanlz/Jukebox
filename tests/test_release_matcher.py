@@ -925,3 +925,53 @@ def test_bare_24_96_spec_with_a_lossless_category_is_hires():
 
     assert selection.selected
     assert selection.selected[0].quality is Quality.HIRES_96
+
+
+def test_higher_sample_rate_refines_the_same_hires_tier():
+    # 24/48 and 24/96 are the same Quality tier, but 96 kHz is the better
+    # master.  The 24/96 anniversary edition has a worse year match, so it
+    # must win on sample rate rather than lose to the original 24/48 copy.
+    wanted = track(
+        title="Numb",
+        artist="Linkin Park",
+        album_name="Meteora",
+        year=2003,
+    )
+    original = make_release(
+        "Linkin Park - Meteora (2003) [FLAC 24-48]",
+        seeders=125,
+        size=700_000_000,
+    )
+    anniversary = make_release(
+        "Linkin Park - Meteora 20th Anniversary Edition (6CD) (2023) [24Bit-96kHz] FLAC",
+        seeders=20,
+        size=1_400_000_000,
+    )
+
+    selection = choose([original, anniversary], wanted, Quality.HIRES_192)
+
+    assert selection.selected[0].release is anniversary
+    assert selection.selected[0].quality is Quality.HIRES_96
+
+
+def test_192_still_outranks_96_inside_hires():
+    wanted = track(
+        title="Numb",
+        artist="Linkin Park",
+        album_name="Meteora",
+        year=2003,
+    )
+    vinyl = make_release(
+        "[Vinyl 24-192 FLAC] Linkin Park - Meteora",
+        seeders=1,
+        size=1_600_000_000,
+    )
+    anniversary = make_release(
+        "Linkin Park - Meteora 20th Anniversary Edition (6CD) (2023) [24Bit-96kHz] FLAC",
+        seeders=20,
+        size=1_400_000_000,
+    )
+
+    selection = choose([anniversary, vinyl], wanted, Quality.HIRES_192)
+
+    assert selection.selected[0].release is vinyl
