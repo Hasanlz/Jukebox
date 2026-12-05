@@ -752,3 +752,22 @@ def test_pool_cools_down_a_rate_limited_endpoint_instead_of_stalling():
     now[0] = 61.0
     assert [release.title for release in pool.search("three")] == ["Kept"]
     assert len(limited.queries) == 2
+
+
+def test_pool_client_retry_after_is_capped_to_a_short_wait():
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(429, headers={"Retry-After": "60"})
+
+    client = make_client(handler, retries=1, max_retry_delay=2.0)
+    client._sleep = sleeps.append
+
+    with pytest.raises(IndexerError, match="429"):
+        client.search("album")
+
+    assert attempts == 2
+    assert sleeps == [2.0]

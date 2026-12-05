@@ -114,6 +114,7 @@ class LiveTorznab:
         limit: int = 100,
         timeout: float = 30.0,
         retries: int = 2,
+        max_retry_delay: float = 60.0,
         http: httpx.Client | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -126,6 +127,7 @@ class LiveTorznab:
         self._categories = _category_sequence(categories)
         self._limit = limit
         self._retries = max(0, retries)
+        self._max_retry_delay = max(0.0, max_retry_delay)
         self._sleep = sleep
         self._owns_http = http is None
         self._http = http or httpx.Client(
@@ -197,7 +199,9 @@ class LiveTorznab:
 
             if status == 429 or 500 <= status < 600:
                 if attempt < self._retries:
-                    delay = _retry_delay(response, attempt)
+                    delay = _retry_delay(
+                        response, attempt, self._max_retry_delay
+                    )
                     log.warning(
                         "torznab HTTP %d, retrying in %.2fs (%d/%d)",
                         status,
@@ -308,6 +312,12 @@ class LiveTorznab:
             return url
         return url.replace(_REDACTED, self._api_key)
 
+    @property
+    def label(self) -> str:
+        """A safe name for logs: the cleaned endpoint, never the API key."""
+
+        return self._url
+
     def __enter__(self) -> LiveTorznab:
         return self
 
@@ -387,7 +397,8 @@ class LiveTorznabPool:
                 if error.retryable:
                     self._down_until[index] = now + self._cooldown
                 log.warning(
-                    "torznab endpoint failed, continuing with the rest: %s",
+                    "torznab endpoint %s failed, continuing with the rest: %s",
+                    _endpoint_label(indexer),
                     error,
                 )
                 continue
@@ -448,6 +459,11 @@ class LiveTorznabPool:
         self.close()
 
 
+def _endpoint_label(indexer: TorznabIndexer) -> str:
+    label = getattr(indexer, "label", None)
+    return str(label) if label else type(indexer).__name__
+
+
 _URL_SEPARATOR = re.compile(r"[\s;]+")
 
 
@@ -482,10 +498,19 @@ def torznab_from_url(
     endpoints = split_indexer_urls(url)
     if not endpoints:
         raise ValueError("a Torznab URL is required")
-    # The pool owns retry policy: a pool client fails fast and is then
-    # cooled down, so a rate-limited endpoint cannot sleep for a minute on
-    # every query and stall the endpoints that are healthy.
-    endpoint_retries = retries if len(endpoints) == 1 else 0
+    # The pool owns retry policy.  A pool client gets exactly one quick
+    # retry for a transport blip or 5xx; a 429 then cools the endpoint down
+    # instead of sleeping for a minute on every query and stalling the
+    # healthy endpoints.
+    if len(endpoints) == 1:
+        return LiveTorznab(
+            endpoints[0],
+            api_key,
+            categories=categories,
+            limit=limit,
+            timeout=timeout,
+            retries=retries,
+        )
     clients = [
         LiveTorznab(
             endpoint,
@@ -493,11 +518,12 @@ def torznab_from_url(
             categories=categories,
             limit=limit,
             timeout=timeout,
-            retries=endpoint_retries,
+            retries=1,
+            max_retry_delay=2.0,
         )
         for endpoint in endpoints
     ]
-    return clients[0] if len(clients) == 1 else LiveTorznabPool(clients)
+    return LiveTorznabPool(clients)
 
 
 def parse_torznab(payload: bytes | str, *, api_key: str = "") -> list[Release]:
@@ -922,11 +948,13 @@ def _backoff(attempt: int) -> float:
     return min(0.5 * (2**attempt), 8.0)
 
 
-def _retry_delay(response: httpx.Response, attempt: int) -> float:
+def _retry_delay(
+    response: httpx.Response, attempt: int, max_delay: float = 60.0
+) -> float:
     retry_after = response.headers.get("Retry-After")
     if retry_after:
         try:
-            return min(max(float(retry_after), 0.0), 60.0)
+            return min(max(float(retry_after), 0.0), max_delay)
         except ValueError:
             pass
-    return _backoff(attempt)
+    return min(_backoff(attempt), max_delay)
