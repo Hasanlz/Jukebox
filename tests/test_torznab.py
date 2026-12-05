@@ -729,3 +729,26 @@ def test_torznab_from_url_returns_a_single_client_or_a_pool():
     )
     assert isinstance(pool, LiveTorznabPool)
     pool.close()
+
+
+def test_pool_cools_down_a_rate_limited_endpoint_instead_of_stalling():
+    now = [0.0]
+    limited = FakeIndexer(
+        error=IndexerError("indexer error: HTTP 429", retryable=True)
+    )
+    alive = FakeIndexer([plain_release("Kept", HASH_A)])
+    pool = LiveTorznabPool(
+        [limited, alive], cooldown=60.0, clock=lambda: now[0]
+    )
+
+    assert [release.title for release in pool.search("one")] == ["Kept"]
+    assert len(limited.queries) == 1
+
+    # Within the cooldown the rate-limited endpoint is not asked again.
+    assert [release.title for release in pool.search("two")] == ["Kept"]
+    assert len(limited.queries) == 1
+
+    # After it expires the endpoint gets another chance.
+    now[0] = 61.0
+    assert [release.title for release in pool.search("three")] == ["Kept"]
+    assert len(limited.queries) == 2

@@ -339,10 +339,22 @@ class LiveTorznabPool:
     a single dead tracker cannot fail a whole acquisition.
     """
 
-    def __init__(self, indexers: Sequence[TorznabIndexer]) -> None:
+    def __init__(
+        self,
+        indexers: Sequence[TorznabIndexer],
+        *,
+        cooldown: float = 120.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._indexers = tuple(indexers)
         if not self._indexers:
             raise ValueError("at least one Torznab indexer is required")
+        self._cooldown = max(0.0, cooldown)
+        self._clock = clock
+        # A rate-limited Prowlarr endpoint (429) used to sleep for up to 60 s
+        # on every query, stalling the whole run.  A pool client therefore
+        # fails fast and sits out a cooldown instead.
+        self._down_until: dict[int, float] = {}
 
     def search(
         self,
@@ -350,16 +362,30 @@ class LiveTorznabPool:
         categories: Sequence[str] | None = None,
         limit: int | None = None,
     ) -> list[Release]:
+        now = self._clock()
+        active = [
+            index
+            for index in range(len(self._indexers))
+            if self._down_until.get(index, 0.0) <= now
+        ]
+        if not active:
+            # Every endpoint is cooling down.  Probe them once rather than
+            # returning an empty page: the rate limit may already have lifted.
+            active = list(range(len(self._indexers)))
+
         merged: list[Release] = []
         errors: list[IndexerError] = []
         answered = 0
-        for indexer in self._indexers:
+        for index in active:
+            indexer = self._indexers[index]
             try:
                 releases = indexer.search(
                     query, categories=categories, limit=limit
                 )
             except IndexerError as error:
                 errors.append(error)
+                if error.retryable:
+                    self._down_until[index] = now + self._cooldown
                 log.warning(
                     "torznab endpoint failed, continuing with the rest: %s",
                     error,
@@ -456,6 +482,10 @@ def torznab_from_url(
     endpoints = split_indexer_urls(url)
     if not endpoints:
         raise ValueError("a Torznab URL is required")
+    # The pool owns retry policy: a pool client fails fast and is then
+    # cooled down, so a rate-limited endpoint cannot sleep for a minute on
+    # every query and stall the endpoints that are healthy.
+    endpoint_retries = retries if len(endpoints) == 1 else 0
     clients = [
         LiveTorznab(
             endpoint,
@@ -463,7 +493,7 @@ def torznab_from_url(
             categories=categories,
             limit=limit,
             timeout=timeout,
-            retries=retries,
+            retries=endpoint_retries,
         )
         for endpoint in endpoints
     ]
