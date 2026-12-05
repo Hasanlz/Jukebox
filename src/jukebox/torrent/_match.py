@@ -265,6 +265,10 @@ def score_album(release: Release, acquisition: Album | Any) -> float:
     if not wanted_album or not release_album:
         return 0.0
 
+    release_album, credit_stripped = _strip_leading_credit(
+        release_album, acquisition, parsed
+    )
+
     penalty_hits = _penalty_hits(
         parsed, release.title, _acquisition_text(acquisition)
     )
@@ -277,8 +281,12 @@ def score_album(release: Release, acquisition: Album | Any) -> float:
         return 0.0
 
     title = similarity(wanted_album, release_album)
-    artist = _credit_similarity(
-        _acquisition_artist(acquisition), parsed.get("artist")
+    artist = (
+        1.0
+        if credit_stripped
+        else _credit_similarity(
+            _acquisition_artist(acquisition), parsed.get("artist")
+        )
     )
 
     is_va_release = bool(parsed.get("various_artists")) or _is_va(
@@ -830,6 +838,40 @@ def _album_title_agrees(
     if len(wanted_tokens) != len(release_tokens):
         return False
     return similarity(wanted, release) >= ALBUM_TITLE_FLOOR
+
+
+def _strip_leading_credit(
+    release_album: str, acquisition: Any, parsed: dict[str, Any]
+) -> tuple[str, bool]:
+    """Drop a performer prefix from a title that has no separator.
+
+    Some indexers write ``Artist Album Year FORMAT GROUP`` with spaces only.
+    The parser refuses to invent a boundary, so the whole string becomes the
+    album and the release fails the album gate.  When the acquisition's
+    artist is a literal prefix, the boundary is not a guess: remove it and
+    treat the credit as proven.  A title such as
+    ``Miley Cyrus Plastic Hearts 24BIT WEBFLAC`` then matches
+    ``Plastic Hearts``.
+    """
+
+    if not release_album or parsed.get("artist"):
+        return release_album, False
+    for credit in _artist_variants(_acquisition_artist(acquisition)):
+        words = credit.split()
+        if not words:
+            continue
+        pattern = (
+            r"^\s*"
+            + r"\s+".join(re.escape(word) for word in words)
+            + r"\s+(?=\S)"
+        )
+        match = re.match(pattern, release_album, re.IGNORECASE)
+        if match is None:
+            continue
+        remainder = release_album[match.end() :].strip()
+        if remainder:
+            return remainder, True
+    return release_album, False
 
 
 def _credit_similarity(credit: str | None, name: Any) -> float:

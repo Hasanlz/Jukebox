@@ -66,6 +66,37 @@ CASES = [
         dict(format="FLAC", bit_depth=24, sample_rate=192.0, quality=Quality.HIRES_192),
     ),
     (
+        # LimeTorrents writes "WEBFLAC" as one word.  It is FLAC, not an
+        # unsupported format, and the 24-bit depth proves Hi-Res even without
+        # a sample rate.
+        "Miley Cyrus Plastic Hearts 24BIT WEBFLAC 2020 MenInFlac",
+        dict(
+            artist=None,
+            album="Miley Cyrus Plastic Hearts",
+            year=2020,
+            format="FLAC",
+            bit_depth=24,
+            sample_rate=None,
+            quality=Quality.HIRES_96,
+            warnings=("unknown_flac_spec",),
+        ),
+    ),
+    (
+        "Artist - Album (2020) [WEBFLAC 24BIT]",
+        dict(
+            artist="Artist",
+            album="Album",
+            year=2020,
+            format="FLAC",
+            bit_depth=24,
+            quality=Quality.HIRES_96,
+        ),
+    ),
+    (
+        "Artist - Album (2020) WEB-FLAC",
+        dict(artist="Artist", album="Album", year=2020, format="FLAC"),
+    ),
+    (
         "Adele - 25 (2015) [FLAC 24/44.1]",
         dict(bit_depth=24, sample_rate=44.1, quality=Quality.HIRES_96),
     ),
@@ -126,7 +157,7 @@ CASES = [
             format="FLAC",
             bit_depth=24,
             sample_rate=None,
-            quality=None,
+            quality=Quality.HIRES_96,
             warnings=("unknown_flac_spec",),
         ),
     ),
@@ -718,7 +749,7 @@ CASES = [
             format="FLAC",
             bit_depth=24,
             sample_rate=None,
-            quality=None,
+            quality=Quality.HIRES_96,
             warnings=("unknown_flac_spec",),
         ),
     ),
@@ -796,7 +827,7 @@ def test_table_is_large_enough_to_cover_the_ticket():
         ("Artist - Album (2019) [MP3 320]", Quality.LOSSY),
         ("Artist - Album (2019) [MP3 128]", Quality.LOSSY),
         ("Artist - Album (2019) [FLAC]", None),
-        ("Artist - Album (2019) [FLAC 24bit]", None),
+        ("Artist - Album (2019) [FLAC 24bit]", Quality.HIRES_96),
         ("Artist - Album (2019) [ALAC 16/44.1]", None),
         ("Artist - Album (2019) [WAV 24/96]", None),
     ],
@@ -824,7 +855,7 @@ def test_classify_quality_is_pure_over_the_value_object():
     )
     assert (
         classify_quality(ParsedRelease(format="FLAC", bit_depth=24, sample_rate=None))
-        is None
+        is Quality.HIRES_96
     )
     assert classify_quality(ParsedRelease(format="MP3", bitrate=128)) is Quality.LOSSY
     assert classify_quality(ParsedRelease(format="ALAC", bit_depth=24)) is None
@@ -852,7 +883,6 @@ def test_mp3_128_is_lossy_but_marked_lower_than_320():
 def test_unknown_flac_specs_never_get_a_tier():
     for title in (
         "Artist - Album [FLAC]",
-        "Artist - Album [FLAC 24bit]",
         "Artist - Album [FLAC 96kHz]",
         "Artist - Album [FLAC 192]",
         "Artist - Album [FLAC 16bit]",
@@ -860,6 +890,15 @@ def test_unknown_flac_specs_never_get_a_tier():
         parsed = parse(title)
         assert parsed.format == "FLAC"
         assert parsed.quality is None, title
+
+
+def test_24bit_flac_without_a_rate_is_at_least_hires():
+    # Bit depth above 16 can never be CD.  The exact rate is probed after
+    # download, but selection must not rank it below a known CD release.
+    parsed = parse("Artist - Album [FLAC 24bit]")
+
+    assert parsed.format == "FLAC"
+    assert parsed.quality is Quality.HIRES_96
 
 
 def test_every_non_flac_or_mp3_release_is_flagged_unsupported():

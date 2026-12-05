@@ -37,7 +37,17 @@ __all__ = ["ParsedRelease", "classify_quality", "parse_release"]
 # unsupported format rather than as AAC: we cannot tell whether an M4A holds
 # lossless ALAC or lossy AAC from the name alone, so it never becomes a tier.
 _FORMATS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("FLAC", re.compile(r"(?<![A-Za-z0-9])flac(?![A-Za-z0-9])", re.IGNORECASE)),
+    (
+        "FLAC",
+        re.compile(
+            # "WEBFLAC", "WEB-FLAC" and "WEB FLAC" are the same codec.  A bare
+            # word-boundary pattern missed the compound because the preceding
+            # "B" is alphanumeric, so a 24-bit WEBFLAC release was rejected as
+            # an unsupported format.
+            r"(?<![A-Za-z0-9])(?:web[\s._-]?)?flac(?![A-Za-z0-9])",
+            re.IGNORECASE,
+        ),
+    ),
     ("ALAC", re.compile(r"(?<![A-Za-z0-9])alac(?![A-Za-z0-9])", re.IGNORECASE)),
     ("M4A", re.compile(r"(?<![A-Za-z0-9])m4a(?![A-Za-z0-9])", re.IGNORECASE)),
     ("WAV", re.compile(r"(?<![A-Za-z0-9])wav(?![A-Za-z0-9])", re.IGNORECASE)),
@@ -401,8 +411,12 @@ def parse_release(title: str, release: Release | None = None) -> ParsedRelease:
 def classify_quality(parsed: ParsedRelease) -> Quality | None:
     """Map parsed format/specs onto the quality ladder.
 
-    Only fully-specified FLAC and any MP3 get a tier.  Unknown FLAC specs and
-    every other format return ``None`` so post-download probing decides.
+    A title that names the bit depth but not the sample rate (``24BIT
+    WEBFLAC``) is at least Hi-Res: depth above 16 bits can never be CD, and
+    post-download probing refines the exact tier (and re-checks the ceiling).
+    Leaving it unknown made the selector rank it below a known 16/44.1 FLAC
+    and silently prefer the worse file.  Every other unknown spec returns
+    ``None`` so the importer's probe decides.
     """
     if parsed.not_music:
         return None
@@ -415,7 +429,11 @@ def classify_quality(parsed: ParsedRelease) -> Quality | None:
 
     depth = parsed.bit_depth
     rate = parsed.sample_rate
-    if depth is None or rate is None or rate <= 0:
+    if depth is None:
+        return None
+    if rate is None:
+        return Quality.HIRES_96 if depth > 16 else None
+    if rate <= 0:
         return None
     if depth == 16 and rate <= 48:
         return Quality.CD

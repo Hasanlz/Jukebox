@@ -736,6 +736,50 @@ def test_album_pack_credited_to_the_lead_performer_matches_a_joint_credit():
     assert selection.selected[0].release is pack
 
 
+def test_lime_torrents_title_without_a_separator_prefers_24bit_webflac():
+    # LimeTorrents writes "Artist Album Year FORMAT GROUP" with no hyphen, and
+    # calls FLAC "WEBFLAC".  The CD release is healthier, but a 24-bit file is
+    # better: the artist prefix must be recognised and the 24-bit depth must
+    # outrank the known 16/44.1 release.
+    wanted = track(
+        title="Night Crawling (feat. Billy Idol)",
+        artist="Miley Cyrus, Billy Idol",
+        album_name="Plastic Hearts",
+        year=2020,
+    )
+    cd = make_release(
+        "Miley Cyrus - Plastic Hearts (2020) FLAC Album [PMEDIA] ⭐️",
+        seeders=31,
+        size=250_000_000,
+    )
+    hires = make_release(
+        "Miley Cyrus Plastic Hearts 24BIT WEBFLAC 2020 MenInFlac",
+        seeders=2,
+        size=622_644_428,
+    )
+
+    selection = choose([cd, hires], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+    assert selection.selected[0].release is hires
+
+
+def test_lime_torrents_double_space_title_matches_the_album():
+    wanted = track(
+        title="Night Crawling (feat. Billy Idol)",
+        artist="Miley Cyrus, Billy Idol",
+        album_name="Plastic Hearts",
+        year=2020,
+    )
+    pack = make_release(
+        "Miley Cyrus  Plastic Hearts (2020) FLAC Album [PMEDIA] ⭐️"
+    )
+
+    selection = choose([pack], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+
+
 def test_album_queries_include_cleaned_and_year_variants():
     acquisition = album(
         title=f"{ALBUM} (Remastered)", year=YEAR, tracks_count=10
