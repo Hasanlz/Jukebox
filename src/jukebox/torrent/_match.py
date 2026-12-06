@@ -574,7 +574,16 @@ def _add_artist_queries(queries: list[str], artist: str, title: str) -> None:
 def _title_variants(text: str) -> tuple[str, ...]:
     cleaned = clean_title(text)
     album_cleaned = clean_album(text)
-    variants = (text, cleaned, album_cleaned, clean_album(cleaned))
+    base = (text, cleaned, album_cleaned, clean_album(cleaned))
+    # Indexer results often drop a leading article: the only lossless
+    # "Sound of Madness" pack is named without the "The" the platform
+    # metadata carries.  Keep the exact form first, then the stripped one.
+    variants = base + tuple(
+        stripped
+        for value in base
+        if (stripped := re.sub(r"(?i)^(?:the|a|an)\s+", "", value or "").strip())
+        and stripped != value
+    )
     seen: set[str] = set()
     result: list[str] = []
     for value in variants:

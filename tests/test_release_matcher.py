@@ -804,6 +804,22 @@ def test_track_queries_include_title_variants_and_the_album():
     assert f"{ARTIST} {ALBUM}" in queries
 
 
+def test_a_leading_article_is_also_searched_without_it():
+    # The only lossless "The Sound of Madness" pack is listed as
+    # "Shinedown - Sound of madness [2008] [FLAC]"; the platform metadata
+    # keeps the article, so both spellings must be queried.
+    wanted = track(title="Second Chance", album_name="The Sound of Madness")
+
+    queries = search_queries(wanted)
+
+    assert f"{ARTIST} The Sound of Madness" in queries
+    assert f"{ARTIST} Sound of Madness" in queries
+    # The exact form stays first: it is the more specific query.
+    assert queries.index(f"{ARTIST} The Sound of Madness") < queries.index(
+        f"{ARTIST} Sound of Madness"
+    )
+
+
 def test_track_without_album_does_not_invent_a_pack_query():
     wanted = track(title="Money", album_name=None)
 
