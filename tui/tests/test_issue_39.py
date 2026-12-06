@@ -55,7 +55,9 @@ def test_null_player_playback_warns_and_leaves_the_bar_empty(tmp_path, monkeypat
             assert "mpv" in message and "ffplay" in message
             assert kwargs.get("severity") == "warning"
 
-            assert main.query_one("#now-playing", Static).content == ""
+            # Static.content is a rich Text once the widget is mounted; the
+            # bar is empty either way.
+            assert str(main.query_one("#now-playing", Static).content) == ""
             assert main.query_one("#play-toggle", Button).label == "▶"
             assert main._playing_path is None
             assert main._spectrum._source == ""
