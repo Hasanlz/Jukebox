@@ -1019,6 +1019,24 @@ class MainScreen(Screen):
                     6,
                     "" if event.seeders is None else str(event.seeders),
                 )
+                # The runner's "downloading" event carries only the 0 % it
+                # started at; live status events are what actually move the
+                # percentage, so keep the status line in step with them.
+                acquisition = self._acquisitions.get(acquisition_id or "")
+                now = self._widget("#now", Static)
+                if (
+                    progress is not None
+                    and acquisition is not None
+                    and now is not None
+                    and self._row_states.get(row) in {"downloading", "importing"}
+                ):
+                    now.update(
+                        _literal(
+                            f"downloading: {acquisition.artist} —"
+                            f" {acquisition.title} {progress:.0%}"
+                            + (f" ({speed})" if speed else "")
+                        )
+                    )
         if self._active_acquisition is None:
             self._active_acquisition = next(
                 (

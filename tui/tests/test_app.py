@@ -7,7 +7,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from textual.widgets import DataTable, Input, Select
+from textual.widgets import DataTable, Input, Select, Static
 
 from jukebox.domain import Album, Quality, Release, Track
 from jukebox.intake import FakePlatform
@@ -404,6 +404,48 @@ def test_limit_caps_the_preview_and_the_queue(tmp_path, monkeypatch):
                 assert len(queue.occurrences()) == 1
             finally:
                 queue.close()
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_torrent_progress_updates_the_status_line(tmp_path, monkeypatch):
+    """Live status events (not just the runner's start event) move the %."""
+
+    from quaver.worker import WorkerEvent
+
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    occ = occurrence(TRACK1)
+    add_occurrences(db, [occ])
+    queue = SqliteQueue(db)
+    try:
+        queue.set_acquisition_state(occ.acquisition_id, State.DOWNLOADING)
+    finally:
+        queue.close()
+    app = QuaverApp(
+        settings=Settings(download_dir=str(tmp_path / "music")),
+        platforms={"deezer": make_platform()},
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            main._active_acquisition = occ.acquisition_id
+            main._handle_torrent(
+                WorkerEvent(
+                    kind="torrent",
+                    info_hash="b" * 40,
+                    torrent_progress=0.42,
+                    speed=2048,
+                    seeders=5,
+                )
+            )
+            text = str(main.query_one("#now", Static).content)
+            assert "42%" in text
+            assert "kB/s" in text
             app.exit()
 
     asyncio.run(scenario())
