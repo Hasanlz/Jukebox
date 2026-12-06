@@ -40,6 +40,9 @@ class Settings:
 
     # -- search --------------------------------------------------------
     metadata_platform: str = DEFAULT_METADATA_PLATFORM
+    # Maximum tracks a URL preview keeps (and therefore queues) in one run.
+    # Zero means no limit: the whole playlist or album is previewed.
+    limit: int = 0
 
     # -- Torznab indexer ----------------------------------------------
     indexer_url: str = ""

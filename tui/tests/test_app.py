@@ -257,6 +257,12 @@ def make_platform() -> SearchPlatform:
     )
 
 
+def test_build_platforms_offers_spotify_for_url_intake():
+    from quaver.app import _build_platforms
+
+    assert {"spotify", "deezer", "qobuz", "tidal"} <= set(_build_platforms())
+
+
 def test_app_starts_without_login_or_credentials(tmp_path, monkeypatch):
     monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
     settings = Settings(download_dir=str(tmp_path / "music"))
@@ -357,6 +363,75 @@ def test_download_button_previews_before_queueing(tmp_path, monkeypatch):
             url.focus()
             await pilot.click("#add")
             await wait_for(lambda: main._queue_table.row_count == 3)
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_limit_caps_the_preview_and_the_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    db = tmp_path / "q.sqlite3"
+    app = QuaverApp(
+        settings=Settings(
+            download_dir=str(tmp_path / "music"),
+            limit=1,
+        ),
+        platforms={"deezer": make_platform()},
+        indexer=FakeIndexer(release()),
+        db_path=db,
+    )
+
+    async def scenario():
+        async with app.run_test(size=(140, 45)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            assert main is not None
+            url = main.query_one("#url", Input)
+            url.value = "https://www.deezer.com/album/101"
+            url.focus()
+            await pilot.click("#find")
+            table = main.query_one("#results", DataTable)
+            await wait_for(lambda: table.row_count >= 3)
+
+            # The album has two tracks; limit=1 keeps the first only.
+            assert len(main._preview_occurrences) == 1
+
+            table.focus()
+            await pilot.press("enter")
+            await wait_for(lambda: main._queue_table.row_count == 2)
+            queue = SqliteQueue(db)
+            try:
+                assert len(queue.occurrences()) == 1
+            finally:
+                queue.close()
+            app.exit()
+
+    asyncio.run(scenario())
+
+
+def test_settings_screen_saves_the_limit(tmp_path, monkeypatch):
+    from quaver.login import ServiceSettingsScreen
+    from quaver.settings import load as load_settings
+
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(tmp_path / "config"))
+    app = QuaverApp(settings=Settings(download_dir=str(tmp_path / "music")))
+
+    async def scenario():
+        async with app.run_test(size=(120, 35)) as pilot:
+            await pilot.pause()
+            main = app.screen
+            main.action_settings()
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, ServiceSettingsScreen)
+            field = screen.query_one("#limit", Input)
+            assert field.value == "0"
+            field.value = "3"
+            screen.action_save()
+            await pilot.pause()
+            await wait_for(lambda: app.screen is main)
+            assert main._settings.limit == 3
+            assert load_settings().limit == 3
             app.exit()
 
     asyncio.run(scenario())

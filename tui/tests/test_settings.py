@@ -60,6 +60,7 @@ def test_new_service_settings_round_trip(tmp_path):
         qbittorrent_save_path=str(tmp_path / "torrents"),
         metadata_platform="tidal",
         min_seeders=3,
+        limit=2,
         keep_torrents=True,
         allow_lossy=True,
     )

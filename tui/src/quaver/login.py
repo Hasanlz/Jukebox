@@ -271,6 +271,9 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
                             allow_blank=False,
                             id="metadata-platform",
                         )
+                    yield self._field(
+                        "limit per run (0 = all)", "limit", str(s.limit)
+                    )
 
                     yield Static("Torznab indexer", classes="section")
                     yield self._field("URL", "indexer-url", s.indexer_url)
@@ -362,6 +365,11 @@ class ServiceSettingsScreen(ModalScreen[Settings | None]):
         platform = self.query_one("#metadata-platform", Select).value
         if isinstance(platform, str):
             s.metadata_platform = platform
+        try:
+            limit = int(self._value("limit"))
+        except ValueError:
+            limit = s.limit
+        s.limit = max(0, limit)
         s.indexer_url = self._value("indexer-url")
         s.indexer_api_key = self._value("indexer-api-key")
         s.indexer_categories = self._value("indexer-categories")

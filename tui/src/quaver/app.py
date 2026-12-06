@@ -44,6 +44,7 @@ from textual.widgets import (
 )
 
 from jukebox.deezer._metadata import DeezerMetadata
+from jukebox.deezer._search import enrich_occurrences
 from jukebox.domain import Album, Quality, Release, Track
 from jukebox.intake import (
     IntakeItem,
@@ -60,6 +61,7 @@ from jukebox.queue._model import (
     WantedOccurrence,
     release_identity,
 )
+from jukebox.spotify.factory import make_spotify
 from jukebox.tidal.metadata import TidalMetadata
 from jukebox.torrent import (
     ImportOptions,
@@ -203,9 +205,14 @@ def _release_label(release: Release | None) -> str:
 
 
 def _build_platforms() -> dict[str, MetadataPlatform]:
-    """The three metadata-only adapters used by the search tab."""
+    """The four metadata-only adapters intake can resolve URLs with.
+
+    Spotify has no login path: the factory picks the public embed adapter unless
+    client credentials happen to be in the environment.
+    """
 
     return {
+        "spotify": make_spotify(),
         "deezer": DeezerMetadata(),
         "qobuz": QobuzMetadata(),
         "tidal": TidalMetadata(),
@@ -272,12 +279,14 @@ class Previewed(Message):
         rows: list[PreviewRow],
         occurrences: list[WantedOccurrence],
         failures: list[str],
+        note: str = "",
     ) -> None:
         super().__init__()
         self.url = url
         self.rows = rows
         self.occurrences = occurrences
         self.failures = failures
+        self.note = note
 
 
 class Ingested(Message):
@@ -1376,8 +1385,27 @@ class MainScreen(Screen):
                     detail,
                 )
             )
+        collected = len(occurrences)
+        cap = self._settings.limit
+        if cap > 0:
+            # Cap before enrichment: a 100-track playlist should cost three
+            # Deezer lookups, not a hundred, when only three are wanted.
+            occurrences = occurrences[:cap]
+        if any(not occurrence.track.album for occurrence in occurrences):
+            # Playlist entries arrive without an album; the public Deezer
+            # lookup fills it so album packs stay pickable.  Best-effort.
+            try:
+                occurrences = enrich_occurrences(occurrences)
+            except Exception:  # noqa: BLE001 - preview must still show rows
+                pass
         rows.extend(self._preview_acquisitions(occurrences))
-        self.post_message(Previewed(url, rows, occurrences, failures))
+        note = ""
+        if cap > 0 and collected > len(occurrences):
+            note = (
+                f"limit {cap}: previewing {len(occurrences)} of "
+                f"{collected} track(s)"
+            )
+        self.post_message(Previewed(url, rows, occurrences, failures, note))
 
     def _preview_acquisitions(
         self, occurrences: list[WantedOccurrence]
@@ -1473,6 +1501,8 @@ class MainScreen(Screen):
             )
         for failure in event.failures:
             self.log_line(failure, error=True)
+        if event.note:
+            self.log_line(event.note)
         if event.occurrences:
             self.notify(
                 f"preview: {len(event.occurrences)} occurrence(s)"
