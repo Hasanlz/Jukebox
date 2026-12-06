@@ -1237,3 +1237,22 @@ def test_space_separated_depth_rate_pair_is_a_hires_spec():
     assert parsed.bit_depth == 24
     assert parsed.sample_rate == 192.0
     assert parsed.quality == Quality.HIRES_192
+
+
+def test_hires_tag_without_a_rate_is_ranked_as_96k():
+    parsed = parse(
+        "Linkin Park - Meteora [Deluxe Version] [2003] [2016] "
+        "[Hi-Res] [FLAC-24Bit]-Sc4r3cr0w"
+    )
+    assert parsed.format == "FLAC"
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate == 96.0
+    assert parsed.quality == Quality.HIRES_96
+    assert "hires_rate_assumed_96k" in parsed.warnings
+
+
+def test_hires_tag_with_an_explicit_rate_keeps_that_rate():
+    parsed = parse("Artist - Album [Hi-Res FLAC 24-192]")
+    assert parsed.sample_rate == 192.0
+    assert parsed.quality == Quality.HIRES_192
+    assert "hires_rate_assumed_96k" not in parsed.warnings

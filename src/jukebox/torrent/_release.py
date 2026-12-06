@@ -124,6 +124,15 @@ _SAMPLE_RATE_RE = re.compile(
 _BITRATE_RE = re.compile(
     r"(?<!\d)(\d{2,3})\s*(?:kbps|kbit(?:/s)?)(?!\w)", re.IGNORECASE
 )
+# "Hi-Res" / "Hi Res" / "HiRes" / "High Resolution" marks a release as
+# Hi-Res without saying which sample rate.  A 24-bit title carrying this tag
+# is ranked as the 96 kHz rung of the ladder; the importer still probes the
+# bytes and reports the real rate.
+_HIRES_TAG_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:hi[\s._-]?res(?:olution)?|high[\s._-]?resolution)"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 # V0, V2 (LAME VBR preset)
 _VBR_RE = re.compile(r"(?<![A-Za-z0-9])v([0-9])(?![A-Za-z0-9])", re.IGNORECASE)
 
@@ -483,6 +492,19 @@ def _parse_release(title: str, release: Release | None) -> ParsedRelease:
     editions = _extract_editions(raw)
     bitrate, bitrate_mode = _extract_bitrate(raw, fmt)
     bit_depth, sample_rate = _extract_audio_specs(raw, fmt)
+    hires_rate_assumed = False
+    if (
+        fmt == "FLAC"
+        and sample_rate is None
+        and (bit_depth or 0) > 16
+        and _HIRES_TAG_RE.search(raw)
+    ):
+        # "Hi-Res ... FLAC-24Bit" with no rate.  The ladder's middle rung is
+        # Hi-Res 96, so rank it there instead of treating the rate as zero
+        # (which made a 24/48 release with more seeders win).  The importer
+        # probes the actual rate and quality before import.
+        sample_rate = 96.0
+        hires_rate_assumed = True
     (
         disc_count,
         disc_number,
@@ -517,6 +539,8 @@ def _parse_release(title: str, release: Release | None) -> ParsedRelease:
     warnings = _warnings(parsed, raw)
     if format_from_category:
         warnings = (*warnings, "format_from_category")
+    if hires_rate_assumed:
+        warnings = (*warnings, "hires_rate_assumed_96k")
     parsed = replace(
         parsed,
         warnings=tuple(dict.fromkeys(warnings)),

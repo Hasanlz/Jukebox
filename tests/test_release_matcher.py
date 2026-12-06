@@ -975,3 +975,28 @@ def test_192_still_outranks_96_inside_hires():
     selection = choose([anniversary, vinyl], wanted, Quality.HIRES_192)
 
     assert selection.selected[0].release is vinyl
+
+
+def test_hires_without_a_rate_uses_the_96k_rung_and_beats_24_48():
+    wanted = track(
+        title="Numb",
+        artist="Linkin Park",
+        album_name="Meteora",
+        year=2003,
+    )
+    deluxe = make_release(
+        "Linkin Park - Meteora [Deluxe Version] [2003] [2016] "
+        "[Hi-Res] [FLAC-24Bit]-Sc4r3cr0w",
+        seeders=69,
+        size=1_020_000_000,
+    )
+    original = make_release(
+        "Linkin Park - Meteora (2003) [FLAC 24-48]",
+        seeders=125,
+        size=700_000_000,
+    )
+
+    selection = choose([original, deluxe], wanted, Quality.HIRES_192)
+
+    assert selection.selected[0].release is deluxe
+    assert selection.selected[0].quality is Quality.HIRES_96
