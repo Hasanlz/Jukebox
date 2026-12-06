@@ -361,7 +361,15 @@ class ControlledClient:
     ) -> TorrentComplete | TorrentFailure:
         self._controls.set_torrent(info_hash)
         interval = self._poll_interval if poll_interval is None else poll_interval
+        # Mirror QBittorrentClient.wait: an unset argument means the value the
+        # client was configured with.  The runner calls wait() bare, so without
+        # this the Settings stall/completion timeouts never applied in the TUI.
+        config = getattr(self.inner, "_config", None)
+        if timeout is None:
+            timeout = getattr(config, "completion_timeout", None)
         limit = 3600.0 if timeout is None else timeout
+        if stall_timeout is None:
+            stall_timeout = getattr(config, "stall_timeout", None)
         started = self._clock()
         last_progress = -1.0
         last_change = started

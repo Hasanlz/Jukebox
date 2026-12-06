@@ -23,6 +23,7 @@ from jukebox.torrent import (
 
 from quaver.worker import (
     AcquisitionWorker,
+    ControlledClient,
     ControlledImporter,
     RunControls,
     WorkerServices,
@@ -126,6 +127,58 @@ class DummyApp:
 
     def post_message(self, message) -> None:
         self.events.append(message.event)
+
+
+def test_controlled_client_defaults_to_configured_stall_timeout():
+    """The runner calls wait() bare; a stall still has to trip the setting."""
+
+    class StalledClient:
+        _config = type(
+            "Config",
+            (),
+            {"stall_timeout": 30.0, "completion_timeout": 3600.0},
+        )()
+
+        def status(self, info_hash: str) -> TorrentStatus:
+            return TorrentStatus(
+                info_hash=info_hash,
+                name="release",
+                state=TorrentState.DOWNLOADING,
+                raw_state="downloading",
+                progress=0.0,
+                bytes_done=0,
+                bytes_total=1024,
+                download_speed=0,
+                eta_seconds=0,
+                seeds=1,
+                leechers=0,
+                peers=2,
+                swarm_seeds=1,
+                swarm_leechers=0,
+                save_path=Path("/tmp"),
+                content_path=Path("/tmp/release"),
+            )
+
+    clock = [0.0]
+
+    def now() -> float:
+        return clock[0]
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    controls = RunControls(sleep=sleep, clock=now)
+    client = ControlledClient(
+        StalledClient(),
+        controls,
+        lambda status: None,
+        poll_interval=10.0,
+        sleep=sleep,
+        clock=now,
+    )
+    outcome = client.wait("a" * 40)
+    assert outcome.reason == "stalled"
+    assert clock[0] >= 30.0
 
 
 def test_run_controls_hold_pauses_and_release_resumes():
