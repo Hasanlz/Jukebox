@@ -103,11 +103,30 @@ class DeezerAlbumLookup:
             )
         return self._client
 
-    def _search(self, track: Track) -> tuple[str, str | None, int | None] | None:
+    def _search(
+        self, track: Track
+    ) -> tuple[str, str | None, int | None, tuple[str, ...]] | None:
+        # Deezer's fielded syntax silently returns zero rows for some
+        # perfectly ordinary titles ("Haunted" by Evanescence, "St. John" by
+        # We Are The Fallen).  A plain free-text query finds them, so the
+        # fielded query is only the first attempt, not the only one.
+        queries = (
+            f'artist:"{track.artist}" track:"{track.title}"',
+            f"{track.artist} {track.title}",
+        )
+        for query in queries:
+            rows = self._rows(query)
+            if rows is None:
+                return None
+            picked = self._pick(rows, track)
+            if picked is not None:
+                return picked
+        return None
+
+    def _rows(self, query: str) -> list[Any] | None:
         client = self._client_or_none()
         if client is None:
             return None
-        query = f'artist:"{track.artist}" track:"{track.title}"'
         try:
             response = client.get(
                 SEARCH_URL, params={"q": query, "limit": 25}
@@ -126,9 +145,11 @@ class DeezerAlbumLookup:
         except ValueError:
             return None
         rows = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(rows, list):
-            return None
+        return rows if isinstance(rows, list) else None
 
+    def _pick(
+        self, rows: list[Any], track: Track
+    ) -> tuple[str, str | None, int | None, tuple[str, ...]] | None:
         scored: list[tuple[float, dict[str, Any], str, str | None]] = []
         for row in rows:
             if not isinstance(row, dict):

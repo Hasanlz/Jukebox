@@ -192,6 +192,31 @@ def test_answers_are_cached_per_artist_and_title():
     assert len(calls) == 1
 
 
+def test_a_plain_query_rescues_a_title_the_fielded_query_misses():
+    # Deezer's fielded syntax returns an empty result set for some ordinary
+    # titles ("Haunted" by Evanescence); free text still finds them.
+    calls = []
+
+    def handler(request):
+        query = request.url.params["q"]
+        calls.append(query)
+        if query.startswith("artist:"):
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(
+            200,
+            json={"data": [row("Haunted", "Evanescence", "Fallen")]},
+        )
+
+    result = enrich_occurrences(
+        [occurrence(title="Haunted", artist="Evanescence")],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    assert result[0].track.album == "Fallen"
+    assert len(calls) == 2
+    assert calls[1] == "Evanescence Haunted"
+
+
 def test_the_search_asks_for_the_artist_and_track_by_name():
     seen = []
 
