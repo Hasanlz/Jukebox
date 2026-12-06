@@ -24,6 +24,7 @@ from jukebox.torrent import (
     Selection,
     TorrentComplete,
     TorrentFailure,
+    TorrentFailureReason,
     TorrentHandle,
     choose,
     parse_release,
@@ -596,6 +597,54 @@ def test_resume_reattaches_by_hash_instead_of_searching_or_adding():
     assert indexer.calls == []
     assert client.added == []
     assert client.waits == 1
+    assert report.complete_count == 1
+    assert queue.occurrence(occurrence.key).status is State.COMPLETE
+
+
+def test_failed_resumed_torrent_is_removed_and_replaced():
+    """A dead persisted hash must not be reattached forever.
+
+    The first cycle reattaches to a stalled torrent; after it gives up, the
+    torrent has to be discarded so the same run (and the next cycle) can pick
+    another release instead of paying the stall timeout again.
+    """
+
+    occurrence = WantedOccurrence.album_track(
+        track("t1", title="Track 1"),
+        album_native_id="a1",
+        album_title="Album",
+    )
+    queue = make_queue([occurrence])
+    stale = album_release(tracks=1, seed="stale")
+    fresh = album_release(tracks=1, seed="fresh")
+    queue.select_release(occurrence.acquisition_id, stale)
+    queue.record_torrent(
+        TorrentRecord(
+            info_hash=stale.info_hash,
+            acquisition_id=occurrence.acquisition_id,
+            save_path="/downloads/existing",
+            state="downloading",
+            progress=0.3,
+        )
+    )
+    stalled = TorrentFailure(
+        info_hash=stale.info_hash,
+        reason=TorrentFailureReason.STALLED,
+        message="torrent made no progress for 300 seconds",
+    )
+    client = FakeClient(wait_results=[stalled, stalled])
+    client.attach(stale.info_hash, progress=0.3)
+    importer = FakeImporter([import_all([occurrence])])
+
+    report = runner(
+        indexer=FakeIndexer(default=[fresh]),
+        client=client,
+        importer=importer,
+        queue=queue,
+        quality=Quality.CD,
+    ).run()
+
+    assert (stale.info_hash, True) in client.removed
     assert report.complete_count == 1
     assert queue.occurrence(occurrence.key).status is State.COMPLETE
 

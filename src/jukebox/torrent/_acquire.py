@@ -750,6 +750,15 @@ class AcquisitionRunner:
             self._update_torrent(record.info_hash, state="error", error=failure)
             self._sleep(0)
 
+        # The persisted torrent never completed. Remove it before searching:
+        # otherwise the next cycle reattaches to the same dead hash and burns
+        # the whole wait again instead of trying the next release.
+        try:
+            self.client.remove(record.info_hash, delete_files=True)
+        except Exception:  # noqa: BLE001 - discarding a dead torrent is best effort
+            log.warning("could not remove failed torrent %s", record.info_hash)
+        self._update_torrent(record.info_hash, state="removed", progress=0.0)
+
         return _ImportOutcome(
             remaining=tuple(remaining),
             reason=failure or f"{REASON_DOWNLOAD}: persisted torrent failed",
