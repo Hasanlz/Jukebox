@@ -1256,3 +1256,22 @@ def test_hires_tag_with_an_explicit_rate_keeps_that_rate():
     assert parsed.sample_rate == 192.0
     assert parsed.quality == Quality.HIRES_192
     assert "hires_rate_assumed_96k" not in parsed.warnings
+
+
+def test_truncated_metadata_bracket_does_not_leak_into_the_album():
+    # The indexer truncates this name before the closing parenthesis.  The
+    # leftover "tracks+cue" words used to become part of the album title, so
+    # an exact FLAC pack failed the album gate.
+    parsed = parse(
+        "We Are The Fallen - Tear The World Down - 2010, FLAC (tracks+cue ..."
+    )
+
+    assert parsed.artist == "We Are The Fallen"
+    assert parsed.album == "Tear The World Down"
+    assert parsed.format == "FLAC"
+
+
+def test_truncated_bracket_with_a_title_word_keeps_the_word():
+    parsed = parse("Artist - Album (Unplugged")
+
+    assert parsed.album == "Album Unplugged"

@@ -1043,7 +1043,7 @@ def _strip_uploader_bracket(text: str) -> str:
 
 
 def _remove_info_brackets(raw: str) -> str:
-    text = _strip_uploader_bracket(raw)
+    text = _strip_unclosed_info_tail(_strip_uploader_bracket(raw))
     for _ in range(4):
         updated = _BRACKET_RE.sub(
             lambda match: " " if _bracket_is_info(match.group(1)) else match.group(0),
@@ -1052,6 +1052,32 @@ def _remove_info_brackets(raw: str) -> str:
         if updated == text:
             break
         text = updated
+    return text
+
+
+def _strip_unclosed_info_tail(text: str) -> str:
+    """Drop a trailing unclosed bracket that only carries release metadata.
+
+    Indexers truncate long names, leaving ``(tracks+cue ...`` without its
+    closing parenthesis.  ``_BRACKET_RE`` cannot remove an unbalanced group,
+    so its words used to leak into the album title and make an otherwise
+    exact FLAC album pack unmatchable.
+    """
+
+    stack: list[tuple[str, int]] = []
+    closing = {")": "(", "]": "[", "}": "{"}
+    for index, char in enumerate(text):
+        if char in "([{":
+            stack.append((char, index))
+        elif char in closing:
+            if stack and stack[-1][0] == closing[char]:
+                stack.pop()
+    if not stack:
+        return text
+    opener, index = stack[0]
+    tail = text[index + 1 :]
+    if _bracket_is_info(tail) or _has_technical_token(tail):
+        return text[:index]
     return text
 
 
