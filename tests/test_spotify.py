@@ -4,6 +4,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
+from jukebox.domain import Track
 from jukebox.intake import collect
 from jukebox.spotify import (
     EmbedSpotify,
@@ -213,25 +214,119 @@ def test_embed_playlist_preserves_order_duplicates_and_skips_unavailable():
     assert result.items[0].metadata.track_count == 4
 
 
-def test_embed_playlist_at_the_page_limit_warns_that_it_cannot_page(caplog):
-    entity = {
+def long_embed_playlist(count=100):
+    return {
         "id": "p1",
         "name": "Long Mix",
         "trackList": [
             {"uri": f"spotify:track:t{index}", "title": "x", "subtitle": "a"}
-            for index in range(100)
+            for index in range(count)
         ],
     }
+
+
+class Pager:
+    def __init__(self, tracks):
+        self.tracks = tracks
+        self.calls = []
+
+    def playlist_tracks(self, native_id, *, collection=None):
+        self.calls.append((native_id, collection))
+        return self.tracks
+
+
+def public_track(index):
+    return Track(
+        id=f"p{index}",
+        title=f"Track {index}",
+        artist="Artist",
+        platform="spotify",
+        native_id=f"p{index}",
+    )
+
+
+def test_public_entry_maps_album_artists_and_duration():
+    from jukebox.spotify._public import track_from_public
+
+    entry = {
+        "itemV2": {
+            "data": {
+                "__typename": "Track",
+                "uri": "spotify:track:t1",
+                "name": "One",
+                "trackNumber": 3,
+                "discNumber": 2,
+                "trackDuration": {"totalMilliseconds": 123400},
+                "artists": {"items": [{"profile": {"name": "A"}}, {"profile": {"name": "B"}}]},
+                "albumOfTrack": {
+                    "name": "Album",
+                    "date": {"isoString": "2001-05-01"},
+                    "artists": {"items": [{"profile": {"name": "Album Artist"}}]},
+                    "coverArt": {"sources": [{"url": "http://cover", "width": 640}]},
+                },
+            }
+        }
+    }
+
+    track = track_from_public(entry, collection="Mix")
+
+    assert track.title == "One"
+    assert track.artist == "A, B"
+    assert track.album == "Album"
+    assert track.album_artist == "Album Artist"
+    assert track.track_number == 3
+    assert track.disc_number == 2
+    assert track.duration_seconds == 123
+    assert track.year == 2001
+    assert track.collection == "Mix"
+    assert track.cover_url == "http://cover"
+
+
+def test_public_entry_skips_episodes_and_local_files():
+    from jukebox.spotify._public import track_from_public
+
+    assert track_from_public({"itemV2": {"data": {"__typename": "Episode"}}}) is None
+    assert track_from_public({"itemV2": {"data": {"__typename": "Track", "uri": ""}}}) is None
+
+
+def test_embed_playlist_at_the_page_limit_warns_when_the_reader_is_missing(caplog):
+    class MissingPager:
+        def playlist_tracks(self, native_id, *, collection=None):
+            raise ModuleNotFoundError("spotapi")
+
     adapter = EmbedSpotify(
-        http=embed_client({"/embed/playlist/p1": entity}),
+        http=embed_client({"/embed/playlist/p1": long_embed_playlist()}),
         sleep=lambda _seconds: None,
+        public=MissingPager(),
     )
 
     with caplog.at_level("WARNING"):
-        collect("https://open.spotify.com/playlist/p1", platforms={"spotify": adapter})
+        result = collect(
+            "https://open.spotify.com/playlist/p1", platforms={"spotify": adapter}
+        )
 
+    assert len(result.tracks) == 100
     assert "at most 100 tracks" in caplog.text
+    assert "big-playlists" in caplog.text
     assert "SPOTIFY_CLIENT_ID" in caplog.text
+
+
+def test_embed_playlist_pages_past_100_with_the_optional_reader():
+    paged = [public_track(index) for index in range(1122)]
+    pager = Pager(paged)
+    adapter = EmbedSpotify(
+        http=embed_client({"/embed/playlist/p1": long_embed_playlist()}),
+        sleep=lambda _seconds: None,
+        public=pager,
+    )
+
+    result = collect(
+        "https://open.spotify.com/playlist/p1", platforms={"spotify": adapter}
+    )
+
+    assert len(result.tracks) == 1122
+    assert result.tracks[0].title == "Track 0"
+    assert pager.calls == [("p1", "Long Mix")]
 
 
 def test_web_track_returns_full_object_fields():

@@ -73,6 +73,7 @@ class EmbedSpotify:
         attempts: int = 3,
         backoff: float = 0.5,
         max_workers: int = 4,
+        public: Any | None = None,
     ) -> None:
         self._http = http or client or httpx.Client(
             headers={"User-Agent": _USER_AGENT},
@@ -83,6 +84,9 @@ class EmbedSpotify:
             self._http, sleep=sleep, attempts=attempts, backoff=backoff
         )
         self._max_workers = max(1, max_workers)
+        # Optional full-playlist reader (spotapi); resolved on first use so a
+        # plain install never imports it and tests can inject a fake.
+        self._public = public
         self._entities: dict[tuple[str, str], dict[str, Any]] = {}
         self._cache: dict[tuple[str, str], Any] = {}
 
@@ -199,11 +203,20 @@ class EmbedSpotify:
         playlist = playlist_from_embed(entity, identifier=native_id)
         entries = entity.get("trackList") or []
         if len(entries) >= _EMBED_PLAYLIST_LIMIT:
+            paged = self._paged_playlist(native_id, playlist.title)
+            if paged is not None and len(paged) >= len(entries):
+                log.info(
+                    "spotify playlist %s: read all %d tracks through spotapi",
+                    native_id,
+                    len(paged),
+                )
+                self._cache[key] = paged
+                return list(paged)
             log.warning(
                 "spotify playlist %s: the public embed page exposes at most"
-                " %d tracks and cannot page past them; set"
-                " SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to read a"
-                " longer playlist",
+                " %d tracks and could not page past them; install the"
+                " big-playlists extra (spotapi) or set SPOTIFY_CLIENT_ID and"
+                " SPOTIFY_CLIENT_SECRET to read a longer playlist",
                 native_id,
                 _EMBED_PLAYLIST_LIMIT,
             )
@@ -217,6 +230,23 @@ class EmbedSpotify:
         ]
         self._cache[key] = tracks
         return list(tracks)
+
+    def _paged_playlist(
+        self, native_id: str, collection: str | None
+    ) -> list[Track] | None:
+        """All tracks through the optional spotapi reader, or ``None``."""
+
+        adapter = self._public
+        if adapter is None:
+            from jukebox.spotify._public import PublicSpotify
+
+            adapter = PublicSpotify()
+            self._public = adapter
+        try:
+            return adapter.playlist_tracks(native_id, collection=collection)
+        except Exception as error:  # noqa: BLE001 - optional backend boundary
+            log.debug("could not page spotify playlist %s: %s", native_id, error)
+            return None
 
     def cover_url(self, item: Track | Album | Artist | Playlist) -> str | None:
         cover = getattr(item, "cover_url", None)

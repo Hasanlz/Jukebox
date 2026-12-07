@@ -11,6 +11,9 @@ dependencies = ["httpx>=0.27", "mutagen>=1.47"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Public playlists longer than the 100 entries the embed page exposes. spotapi
+# uses an anonymous session; it needs no Spotify client id, secret or login.
+big-playlists = ["spotapi>=1.2.8,<2"]
 # Importer archive support is optional: the stdlib handles .zip, while these
 # enable .rar/.7z (or a system unrar/7z/bsdtar/unar fallback is used).
 archives = ["rarfile>=4.0", "py7zr>=0.21"]
