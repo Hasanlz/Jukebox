@@ -21,9 +21,11 @@ lyrics.
 - A **Torznab endpoint** from **Prowlarr** or **Jackett**, with its API key
 - Optional: Spotify client credentials (`SPOTIFY_CLIENT_ID` /
   `SPOTIFY_CLIENT_SECRET`) for full track objects and artist discographies;
-  the public embed path works without them.  Playlist entries that arrive
-  without an album are filled from Deezer's public search so album packs stay
-  pickable; pass `--no-enrich` to keep the raw metadata
+  the public embed path works without them.  The embed page also stops at the
+  first 100 playlist entries, so credentials are required to read a longer
+  playlist in full (jukebox warns when it hits that page).  Playlist entries
+  that arrive without an album are filled from Deezer's public search so album
+  packs stay pickable; pass `--no-enrich` to keep the raw metadata
 - Optional, for `.rar`/`.7z` releases: the `archives` extra and a system
   extraction tool (see [Archives](#archives))
 

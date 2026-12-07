@@ -213,6 +213,27 @@ def test_embed_playlist_preserves_order_duplicates_and_skips_unavailable():
     assert result.items[0].metadata.track_count == 4
 
 
+def test_embed_playlist_at_the_page_limit_warns_that_it_cannot_page(caplog):
+    entity = {
+        "id": "p1",
+        "name": "Long Mix",
+        "trackList": [
+            {"uri": f"spotify:track:t{index}", "title": "x", "subtitle": "a"}
+            for index in range(100)
+        ],
+    }
+    adapter = EmbedSpotify(
+        http=embed_client({"/embed/playlist/p1": entity}),
+        sleep=lambda _seconds: None,
+    )
+
+    with caplog.at_level("WARNING"):
+        collect("https://open.spotify.com/playlist/p1", platforms={"spotify": adapter})
+
+    assert "at most 100 tracks" in caplog.text
+    assert "SPOTIFY_CLIENT_ID" in caplog.text
+
+
 def test_web_track_returns_full_object_fields():
     calls = []
 

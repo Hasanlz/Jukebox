@@ -9,6 +9,7 @@ than scraping a logged-in page.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -30,7 +31,12 @@ from jukebox.spotify._mapping import (
     track_from_embed,
 )
 
+log = logging.getLogger(__name__)
+
 _EMBED_BASE = "https://open.spotify.com/embed"
+#: The public playlist embed page carries at most this many entries, with no
+#: total or next link.  A larger playlist is silently truncated to this page.
+_EMBED_PLAYLIST_LIMIT = 100
 _NEXT_DATA = re.compile(
     r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', re.S
 )
@@ -191,12 +197,22 @@ class EmbedSpotify:
             return list(self._cache[key])
         entity = self._entity("playlist", native_id)
         playlist = playlist_from_embed(entity, identifier=native_id)
+        entries = entity.get("trackList") or []
+        if len(entries) >= _EMBED_PLAYLIST_LIMIT:
+            log.warning(
+                "spotify playlist %s: the public embed page exposes at most"
+                " %d tracks and cannot page past them; set"
+                " SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET to read a"
+                " longer playlist",
+                native_id,
+                _EMBED_PLAYLIST_LIMIT,
+            )
         tracks = [
             track_from_embed(
                 entry,
                 collection=playlist.title,
             )
-            for entry in entity.get("trackList") or []
+            for entry in entries
             if self._entry_id(entry)
         ]
         self._cache[key] = tracks
