@@ -14,6 +14,7 @@ from jukebox.queue._model import (
     TorrentRecord,
     WantedOccurrence,
     grouping_key,
+    release_identity,
 )
 
 
@@ -341,3 +342,25 @@ def test_sqlite_queue_public_methods_are_thread_safe(tmp_path):
     assert len(queue.torrents()) == len(wanted)
     assert not any(thread.is_alive() for thread in threads)
     queue.close()
+
+
+def test_candidate_identity_does_not_use_the_ephemeral_download_token():
+    # Prowlarr mints a new download link per search.  Using it as the
+    # candidate identity reset the attempt count every run, so a dead
+    # release was selected forever instead of falling back.
+    first = Release(
+        title="Album",
+        indexer="Kn",
+        guid="guid-1",
+        torrent_url="http://prowlarr/download?link=first-token",
+    )
+    second = Release(
+        title="Album",
+        indexer="Kn",
+        guid="guid-1",
+        torrent_url="http://prowlarr/download?link=second-token",
+    )
+
+    assert release_identity(first) == release_identity(second) == "guid-1"
+    hashed = Release(title="Album", guid="guid-1", info_hash="abc")
+    assert release_identity(hashed) == "abc"

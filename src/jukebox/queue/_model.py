@@ -129,10 +129,18 @@ def release_from_dict(payload: dict[str, Any] | None) -> Release | None:
 
 
 def release_identity(release: Release) -> str:
-    """Stable key for deduplicating candidates within one acquisition."""
+    """Stable key for deduplicating candidates within one acquisition.
+
+    The Torznab ``torrent_url`` is *not* stable: Prowlarr mints a fresh
+    download token on every search, so using it as the identity reset a
+    candidate's attempt count each run and a dead release was selected
+    forever.  Prefer the info hash, then the magnet, then the tracker GUID.
+    """
+
     return (
         release.info_hash
         or release.magnet_url
+        or release.guid
         or release.torrent_url
         or f"{release.indexer or ''}|{release.title}"
     )
