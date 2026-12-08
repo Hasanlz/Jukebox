@@ -347,6 +347,13 @@ class LiveTorznabPool:
     A transport or rate-limit failure on one endpoint does not hide results
     from the others.  The search only raises when *every* endpoint fails, so
     a single dead tracker cannot fail a whole acquisition.
+
+    Cooling an endpoint down must not turn a track into a false "no release
+    found": if the endpoints that are still live answer with nothing, the
+    cooling ones are probed once for this query.  A rate-limited endpoint can
+    hold the only copy of a release, while a timeout or a 429 often lifts long
+    before the run is over.  Probing only on an otherwise-empty result keeps
+    the cooldown from hammering a busy endpoint on every healthy query.
     """
 
     def __init__(
@@ -373,40 +380,80 @@ class LiveTorznabPool:
         limit: int | None = None,
     ) -> list[Release]:
         now = self._clock()
+        cooling = [
+            index
+            for index in range(len(self._indexers))
+            if self._down_until.get(index, 0.0) > now
+        ]
         active = [
             index
             for index in range(len(self._indexers))
-            if self._down_until.get(index, 0.0) <= now
+            if index not in cooling
         ]
         if not active:
             # Every endpoint is cooling down.  Probe them once rather than
             # returning an empty page: the rate limit may already have lifted.
             active = list(range(len(self._indexers)))
+            cooling = []
 
         merged: list[Release] = []
         errors: list[IndexerError] = []
         answered = 0
         for index in active:
-            indexer = self._indexers[index]
-            try:
-                releases = indexer.search(
-                    query, categories=categories, limit=limit
-                )
-            except IndexerError as error:
+            releases, error = self._ask(
+                index, query, categories=categories, limit=limit, now=now
+            )
+            if error is not None:
                 errors.append(error)
-                if error.retryable:
-                    self._down_until[index] = now + self._cooldown
-                log.warning(
-                    "torznab endpoint %s failed, continuing with the rest: %s",
-                    _endpoint_label(indexer),
-                    error,
-                )
                 continue
             answered += 1
             merged.extend(releases)
+
+        if not merged and cooling:
+            # The live endpoints may simply not index this release while a
+            # cooling one does.  Ask the cooling endpoints *after* the live
+            # ones come back empty, so a healthy search never pays for it.
+            for index in cooling:
+                releases, error = self._ask(
+                    index, query, categories=categories, limit=limit, now=now
+                )
+                if error is not None:
+                    errors.append(error)
+                    continue
+                answered += 1
+                self._down_until.pop(index, None)
+                merged.extend(releases)
+
         if answered == 0 and errors:
             raise errors[0]
         return _deduplicate(merged)
+
+    def _ask(
+        self,
+        index: int,
+        query: str,
+        *,
+        categories: Sequence[str] | None,
+        limit: int | None,
+        now: float,
+    ) -> tuple[list[Release], IndexerError | None]:
+        """Search one endpoint, cooling it down when it asks us to back off."""
+
+        indexer = self._indexers[index]
+        try:
+            releases = indexer.search(
+                query, categories=categories, limit=limit
+            )
+        except IndexerError as error:
+            if error.retryable:
+                self._down_until[index] = now + self._cooldown
+            log.warning(
+                "torznab endpoint %s failed, continuing with the rest: %s",
+                _endpoint_label(indexer),
+                error,
+            )
+            return [], error
+        return releases, None
 
     def caps(self) -> None:
         """Validate every endpoint; fail only when none is usable."""

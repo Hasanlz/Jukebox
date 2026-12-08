@@ -754,6 +754,53 @@ def test_pool_cools_down_a_rate_limited_endpoint_instead_of_stalling():
     assert len(limited.queries) == 2
 
 
+def test_pool_probes_a_cooling_endpoint_when_the_live_ones_are_empty():
+    # A timeout on the only endpoint that indexes a release must not turn
+    # into a false "no release found" for every query during the cooldown.
+    now = [0.0]
+    limited = FakeIndexer(
+        error=IndexerError("indexer error: ReadTimeout", retryable=True)
+    )
+    alive = FakeIndexer([])
+    pool = LiveTorznabPool(
+        [limited, alive], cooldown=60.0, clock=lambda: now[0]
+    )
+
+    assert pool.search("one") == []
+    assert len(limited.queries) == 1
+
+    # The endpoint has recovered but is still inside its cooldown.  Because
+    # the live endpoint answers with nothing, the pool asks it again.
+    limited.error = None
+    limited.releases = [plain_release("Only Here", HASH_B)]
+    assert [release.title for release in pool.search("two")] == ["Only Here"]
+    assert len(limited.queries) == 2
+
+    # A successful probe clears the cooldown; the endpoint is active again.
+    assert [release.title for release in pool.search("three")] == ["Only Here"]
+    assert len(limited.queries) == 3
+
+
+def test_pool_does_not_probe_a_cooling_endpoint_when_live_results_exist():
+    now = [0.0]
+    limited = FakeIndexer(
+        error=IndexerError("indexer error: HTTP 429", retryable=True)
+    )
+    alive = FakeIndexer([])
+    pool = LiveTorznabPool(
+        [limited, alive], cooldown=60.0, clock=lambda: now[0]
+    )
+
+    assert pool.search("one") == []
+    assert len(limited.queries) == 1
+
+    # A healthy endpoint now has the answer, so the cooling endpoint is left
+    # alone for the rest of its cooldown.
+    alive.releases = [plain_release("Kept", HASH_A)]
+    assert [release.title for release in pool.search("two")] == ["Kept"]
+    assert len(limited.queries) == 1
+
+
 def test_pool_client_retry_after_is_capped_to_a_short_wait():
     attempts = 0
     sleeps: list[float] = []
