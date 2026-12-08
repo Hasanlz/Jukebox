@@ -1016,3 +1016,40 @@ def test_hires_without_a_rate_uses_the_96k_rung_and_beats_24_48():
 
     assert selection.selected[0].release is deluxe
     assert selection.selected[0].quality is Quality.HIRES_96
+
+
+def test_genre_suffix_does_not_hide_the_album():
+    # The live 25-seeder Black Anima release parses its album as
+    # "Black Anima Gothic Metal" without the parser's genre-tail rule.
+    wanted = track(
+        title="Reckless",
+        artist="Lacuna Coil",
+        album_name="Black Anima (Bonus Tracks Version)",
+        year=2019,
+    )
+    release = make_release(
+        "Lacuna Coil - Black Anima (2019 FLAC) Gothic Metal", seeders=25
+    )
+
+    selection = choose([release], wanted, Quality.HIRES_192)
+
+    assert selection.best is release
+
+
+def test_unknown_format_release_reaches_selection_for_post_download_probe():
+    # The image pack advertises no format in its title.  It must reach
+    # selection; the importer probes the bytes and reclassifies them.
+    wanted = track(
+        title="Burning Bridges",
+        artist="Delain",
+        album_name="Apocalypse & Chill",
+        year=2020,
+    )
+    release = make_release(
+        "Delain  Apocalypse   Chill [Napalm  NPR 911 DP  Replica] (2020)",
+        seeders=1,
+    )
+
+    selection = choose([release], wanted, Quality.HIRES_192)
+
+    assert selection.best is release

@@ -482,7 +482,7 @@ def test_ticket12_style_importer_signature_is_supported():
     assert options == {}
 
 
-def test_a_failed_release_is_retried_once_before_succeeding():
+def test_a_failed_release_is_retried_from_the_torrent_cache():
     occurrences = album_occurrences(count=2)
     queue = make_queue(occurrences)
     release = album_release(tracks=2)
@@ -490,7 +490,7 @@ def test_a_failed_release_is_retried_once_before_succeeding():
         wait_results=[
             TorrentFailure(
                 info_hash=release.info_hash,
-                reason="error",
+                reason=TorrentFailureReason.STALLED,
                 message="tracker connection reset",
             )
         ]
@@ -505,7 +505,13 @@ def test_a_failed_release_is_retried_once_before_succeeding():
         quality=Quality.CD,
     ).run()
 
-    assert len(client.added) == 1
+    assert len(client.added) == 2
+    # The dead magnet is dropped and the same hash is retried from a public
+    # .torrent cache, which supplies trackers qBittorrent could not reach.
+    assert (release.info_hash, True) in client.removed
+    assert client.added[1][0].value == (
+        f"https://itorrents.net/torrent/{release.info_hash}.torrent"
+    )
     assert client.waits == 2
     assert report.complete_count == 2
     assert all(row.status is State.COMPLETE for row in queue.occurrences())

@@ -10,6 +10,8 @@ from __future__ import annotations
 import stat
 import struct
 from dataclasses import replace
+import shutil
+import subprocess
 import types
 import zipfile
 from pathlib import Path
@@ -337,6 +339,57 @@ def test_long_playlist_pads_the_position_to_four_digits(tmp_path):
     # The source album's own tracktotal may survive, but the playlist length
     # must never be written into the tags.
     assert audio.get("tracktotal") != ["1122"]
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None, reason="ffmpeg is needed to split a cue image"
+)
+def test_single_image_flac_with_a_cue_is_split_and_mapped(tmp_path):
+    # Some live packs are one FLAC image plus a .cue.  The importer used to
+    # reject the whole release; it must now split the cue tracks and import
+    # the wanted one.
+    source = tmp_path / "release"
+    source.mkdir()
+    image = source / "Album.flac"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+            "-c:a", "flac", "-ar", "44100", str(image),
+        ],
+        check=True,
+    )
+    (source / "Album.cue").write_text(
+        'PERFORMER "Artist"\n'
+        'TITLE "Album"\n'
+        'FILE "Album.flac" WAVE\n'
+        '  TRACK 01 AUDIO\n'
+        '    TITLE "Song One"\n'
+        '    PERFORMER "Artist"\n'
+        '    INDEX 01 00:00:00\n'
+        '  TRACK 02 AUDIO\n'
+        '    TITLE "Song Two"\n'
+        '    PERFORMER "Artist"\n'
+        '    INDEX 01 00:02:00\n'
+        '  TRACK 03 AUDIO\n'
+        '    TITLE "Song Three"\n'
+        '    PERFORMER "Artist"\n'
+        '    INDEX 01 00:04:00\n',
+        encoding="utf-8",
+    )
+    track = make_track(2, title="Song Two", album="Album", track_total=3)
+    importer = make_importer(tmp_path)
+
+    report = importer.import_completed(
+        source, occurrences=wanted(track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path.name == "02 - Song Two.flac"
+    assert item.quality is Quality.CD
+    audio = FLAC(str(item.path))
+    assert audio["title"] == ["Song Two"]
 
 
 # ---------------------------------------------------------------------------

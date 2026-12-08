@@ -270,6 +270,15 @@ quickest way to check a new indexer or a difficult URL.
   segments, symlinks and device files are refused, and archive bombs are
   rejected.
 
+## Single-image FLAC
+
+Some live packs ship one large FLAC plus a `.cue` instead of track files. The
+importer splits that image into its cue tracks with the system **`ffmpeg`**
+binary and maps the wanted track normally. `ffmpeg` must be on `PATH`; without
+it the item is reported as `unsupported cue` and no file is written. The split
+happens in a private temporary directory; the torrent image itself is left
+untouched.
+
 ## Lyrics
 
 Unless `--no-lyrics` is passed, each imported track gets a synced `.lrc`

@@ -280,7 +280,9 @@ def score_album(release: Release, acquisition: Album | Any) -> float:
         # for).  No combination of year, track count or edition may rescue it.
         return 0.0
 
-    title = similarity(wanted_album, release_album)
+    title = similarity(
+        _drop_and_tokens(wanted_album), _drop_and_tokens(release_album)
+    )
     artist = (
         1.0
         if credit_stripped
@@ -775,14 +777,20 @@ def _format_failure(release: Release, parsed: dict[str, Any]) -> str | None:
         return REASON_NOT_MUSIC
 
     fmt = str(parsed.get("format") or "").upper()
-    if "unsupported_format" in warnings:
+    unknown = "unknown_format" in warnings
+    if "unsupported_format" in warnings and not unknown:
         return REASON_UNSUPPORTED
     if fmt in _UNSUPPORTED_FORMATS:
         return REASON_UNSUPPORTED
     if fmt and fmt not in _SUPPORTED_FORMATS:
         return REASON_UNSUPPORTED
     if not fmt and _release_quality(release) is None:
-        return REASON_UNSUPPORTED
+        # The title does not advertise a format.  The README promises that
+        # such a release is probed after download and classified from its
+        # bytes, so it must reach selection; rejecting it here made live
+        # FLAC packs (and single-image albums) invisible.  Known-unsupported
+        # formats above still fail immediately.
+        return None
     return None
 
 
@@ -808,6 +816,20 @@ def _album_text(value: str | None) -> str:
     return clean_album(clean_title(value))
 
 
+def _drop_and_tokens(value: str | None) -> str:
+    """Compare album names without the ``&``/``and`` connector.
+
+    Indexers frequently drop the ampersand: ``Apocalypse & Chill`` arrives as
+    ``Apocalypse Chill``.  ``normalize`` expands ``&`` to ``and`` so the two
+    strings no longer match.  The connector carries no album identity, so it
+    is ignored on both sides.
+    """
+
+    return " ".join(
+        token for token in normalize(value).split() if token != "and"
+    )
+
+
 def _album_title_agrees(
     wanted: str, release: str, release_kind: Iterable[str] = ()
 ) -> bool:
@@ -824,8 +846,8 @@ def _album_title_agrees(
     release title, so "Album Live" is not the studio album.
     """
 
-    wanted_tokens = normalize(wanted).split()
-    release_tokens = normalize(release).split()
+    wanted_tokens = _drop_and_tokens(wanted).split()
+    release_tokens = _drop_and_tokens(release).split()
     release_tokens.extend(release_kind)
     if not wanted_tokens or not release_tokens:
         return False

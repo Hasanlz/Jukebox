@@ -1275,3 +1275,21 @@ def test_truncated_bracket_with_a_title_word_keeps_the_word():
     parsed = parse("Artist - Album (Unplugged")
 
     assert parsed.album == "Album Unplugged"
+
+
+def test_genre_tail_after_the_format_bracket_is_not_part_of_the_album():
+    # TPB/Knaben often append the genre after the "(year FORMAT)" block.
+    # "Black Anima (2019 FLAC) Gothic Metal" is the Black Anima album.
+    parsed = parse("Lacuna Coil - Black Anima (2019 FLAC) Gothic Metal")
+
+    assert parsed.artist == "Lacuna Coil"
+    assert parsed.album == "Black Anima"
+    assert parsed.format == "FLAC"
+
+
+def test_catalogue_bracket_before_the_year_is_not_part_of_the_album():
+    # "Delain  Apocalypse   Chill [Napalm  NPR 911 DP  Replica] (2020)"
+    parsed = parse("Delain  Apocalypse   Chill [Napalm  NPR 911 DP  Replica] (2020)")
+
+    assert parsed.album == "Delain Apocalypse Chill"
+    assert parsed.year == 2020

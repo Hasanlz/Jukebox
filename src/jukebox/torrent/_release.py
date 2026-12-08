@@ -941,6 +941,7 @@ def _split_artist_album(
             _strip_info_tokens(cleaned[separator.end() :], year=year, remove_year=True)
         )
         album = _strip_scene_tail_tag(album)
+        album = _strip_album_noise(album, raw)
         if release_type:
             album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
         return artist, album
@@ -951,6 +952,7 @@ def _split_artist_album(
         _strip_info_tokens(cleaned, year=year, remove_year=True)
     )
     album = _strip_scene_tail_tag(album)
+    album = _strip_album_noise(album, raw)
     if release_type:
         album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
     return None, album
@@ -1148,6 +1150,69 @@ def _strip_edition_tail(text: str) -> str:
         if not cleaned:
             break
     return cleaned
+
+
+#: Words that indexers append after the format bracket to describe the
+#: release's genre.  They are not part of the album title.  A tail is only
+#: removed when *every* word is in this set, so "Part II" or "Live at Wembley"
+#: survive unchanged.
+_GENRE_WORDS = frozenset(
+    {
+        "acoustic", "alternative", "ambient", "black", "blues", "classical",
+        "country", "death", "doom", "electronic", "folk", "funk", "gothic",
+        "grindcore", "hard", "hardcore", "heavy", "hip", "hop", "indie",
+        "industrial", "jazz", "melodic", "metal", "metalcore", "nu", "pop",
+        "power", "prog", "progressive", "punk", "rap", "rnb", "rock", "r&b",
+        "soul", "speed", "symphonic", "thrash", "trip",
+    }
+)
+
+
+def _strip_album_noise(album: str | None, raw: str) -> str | None:
+    """Drop bracket/genre noise that indexers append after an album name.
+
+    Two common shapes:
+
+    * ``Artist - Album (2019 FLAC) Gothic Metal`` — the genre is outside the
+      info bracket but the album parser keeps it.
+    * ``Artist Album [Label CAT 911] (2020)`` — a label/catalogue bracket has
+      no album words, so the info-bracket stripper leaves it behind.
+
+    Both made a correct release fail the album-title gate.  Only tails that
+    are unambiguously noise (all genre words, or a bracket with a catalogue
+    number / all-caps label) are removed.
+    """
+
+    if not album:
+        return album
+
+    # Genre tail after the last year/format bracket.
+    tail = re.search(r"[\)\]]\s+([A-Za-z][A-Za-z0-9 &/'_-]{1,40})$", raw)
+    if tail is not None:
+        words = [
+            word
+            for word in re.split(r"[^A-Za-z0-9]+", tail.group(1).casefold())
+            if word
+        ]
+        if words and all(word in _GENRE_WORDS for word in words):
+            pattern = r"(?i)(?:[\s._-]+" + r"[\s._-]+".join(
+                re.escape(word) for word in tail.group(1).split()
+            ) + r")$"
+            album = re.sub(pattern, "", album)
+
+    # Catalogue/label bracket immediately before a final year bracket.
+    label = re.search(r"\[([^\]]+)\]\s*\((?:19|20)\d{2}\)\s*$", raw)
+    if (
+        label is not None
+        and album.rstrip().endswith("]")
+        and (
+            re.search(r"\d", label.group(1))
+            or label.group(1).upper() == label.group(1)
+        )
+    ):
+        album = album[: album.rfind("[")]
+
+    return _clean_piece(album) or album
 
 
 # "808s & Heartbreak-PatruDoi": a hyphenated mixed-case tail after a

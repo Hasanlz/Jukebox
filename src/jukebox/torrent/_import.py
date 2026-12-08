@@ -1026,6 +1026,126 @@ def _audit_extracted(root: Path) -> int:
     return total
 
 
+_CUE_TRACK = re.compile(r"^TRACK\s+(\d+)\s+AUDIO", re.IGNORECASE)
+_CUE_TITLE = re.compile(r'^TITLE\s+"?(.*?)"?$', re.IGNORECASE)
+_CUE_PERFORMER = re.compile(r'^PERFORMER\s+"?(.*?)"?$', re.IGNORECASE)
+_CUE_INDEX = re.compile(r"^INDEX\s+01\s+(\d+):(\d+):(\d+)", re.IGNORECASE)
+_CUE_FILE = re.compile(r'^FILE\s+"?(.*?)"?\s+\w+', re.IGNORECASE)
+
+
+def _cue_image(cue: Path) -> Path | None:
+    """The audio image a cue sheet describes, if it sits beside the cue."""
+
+    try:
+        text = cue.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        match = _CUE_FILE.match(line.strip())
+        if match is not None:
+            name = match.group(1).strip()
+            candidate = cue.parent / name
+            if candidate.exists():
+                return candidate
+    images = sorted(cue.parent.glob("*.flac"))
+    return images[0] if len(images) == 1 else None
+
+
+def _cue_tracks(text: str) -> list[tuple[int, str, str, float]]:
+    """(number, title, performer, start-seconds) for each cue track."""
+
+    tracks: list[tuple[int, str, str, float]] = []
+    number: int | None = None
+    title = ""
+    performer = ""
+    start: float | None = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        match = _CUE_TRACK.match(line)
+        if match is not None:
+            if number is not None and start is not None:
+                tracks.append((number, title, performer, start))
+            number = int(match.group(1))
+            title = ""
+            performer = ""
+            start = None
+            continue
+        if number is None:
+            continue
+        match = _CUE_TITLE.match(line)
+        if match is not None and start is None:
+            title = match.group(1)
+            continue
+        match = _CUE_PERFORMER.match(line)
+        if match is not None and start is None:
+            performer = match.group(1)
+            continue
+        match = _CUE_INDEX.match(line)
+        if match is not None:
+            start = (
+                int(match.group(1)) * 60
+                + int(match.group(2))
+                + int(match.group(3)) / 75
+            )
+    if number is not None and start is not None:
+        tracks.append((number, title, performer, start))
+    return tracks
+
+
+def _split_cue_image(image: Path, cue: Path, destination: Path) -> list[Path]:
+    """Split one image FLAC into cue track files under ``destination``."""
+
+    text = cue.read_text(encoding="utf-8", errors="replace")
+    tracks = _cue_tracks(text)
+    if not tracks:
+        return []
+    image_audio = FLAC(str(image))
+    total = float(image_audio.info.length)
+    album = (image_audio.get("album") or [""])[0]
+    artist = (image_audio.get("artist") or [""])[0]
+    destination.mkdir(parents=True, exist_ok=False)
+    outputs: list[Path] = []
+    for index, (number, title, performer, start) in enumerate(tracks):
+        end = tracks[index + 1][3] if index + 1 < len(tracks) else total
+        if end - start <= 0.25:
+            continue
+        safe_title = re.sub(r'[\\/:*?"<>|]', "_", title).strip() or f"Track {number}"
+        output = destination / f"{number:02d} - {safe_title}.flac"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-ss",
+                f"{start:.3f}",
+                "-t",
+                f"{end - start:.3f}",
+                "-i",
+                str(image),
+                "-map",
+                "0:a:0",
+                "-c:a",
+                "flac",
+                str(output),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        audio = FLAC(str(output))
+        audio["title"] = title
+        audio["tracknumber"] = str(number)
+        audio["tracktotal"] = str(len(tracks))
+        if album:
+            audio["album"] = album
+        if performer or artist:
+            audio["artist"] = performer or artist
+        audio.save()
+        outputs.append(output)
+    return outputs
+
+
 class _Discovery:
     def __init__(self, root: Path, options: ImportOptions) -> None:
         self._root = root
@@ -1035,6 +1155,8 @@ class _Discovery:
         self.errors: list[str] = []
         self.cue_files: list[Path] = []
         self.files: list[tuple[Path, Path]] = []
+        self._consumed_images: set[Path] = set()
+        self._split_cues_done: set[Path] = set()
 
     def collect(
         self, content_path: Path, files: Sequence[Any] | None
@@ -1046,6 +1168,8 @@ class _Discovery:
             self.errors.append(f"unsafe symlink: {content_path}")
             return []
 
+        self._split_cues(content_path)
+
         if content_path.is_dir() and files:
             targets = self._listed_targets(content_path, files)
             if targets:
@@ -1054,6 +1178,53 @@ class _Discovery:
                 return self.files
         self._scan(content_path, content_path)
         return self.files
+
+    def _split_cues(self, content_path: Path) -> None:
+        """Turn a cue + single-image FLAC into track files.
+
+        A pack that is one large FLAC plus a cue cannot be mapped to a wanted
+        track, so the importer used to reject it.  When ``ffmpeg`` is
+        available we split the image into its cue tracks in the private temp
+        tree; the normal discovery/mapping pipeline then sees ordinary track
+        files.  Without ffmpeg the old "unsupported cue" message remains.
+        """
+
+        if _which("ffmpeg") is None:
+            return
+        if content_path.is_file():
+            cues = [content_path] if content_path.suffix.lower() == ".cue" else []
+        else:
+            try:
+                cues = sorted(
+                    path
+                    for path in content_path.rglob("*")
+                    if path.is_file() and path.suffix.lower() == ".cue"
+                )
+            except OSError as error:
+                self.errors.append(f"cannot read {content_path}: {error}")
+                return
+        for cue in cues:
+            if cue.is_symlink():
+                self.errors.append(f"unsafe symlink: {cue}")
+                continue
+            image = _cue_image(cue)
+            if image is None or not image.exists():
+                self.cue_files.append(cue)
+                continue
+            destination = self._root / f"cue-{self._counter}"
+            self._counter += 1
+            try:
+                split = _split_cue_image(image, cue, destination)
+            except Exception as error:  # noqa: BLE001 - optional extractor
+                log.warning("could not split %s: %s", cue.name, error)
+                split = None
+            if not split:
+                self.cue_files.append(cue)
+                continue
+            self._consumed_images.add(image.resolve())
+            self._split_cues_done.add(cue.resolve())
+            for path in split:
+                self.files.append((path, path))
 
     def _listed_targets(self, root: Path, files: Sequence[Any]) -> list[Path]:
         targets: list[Path] = []
@@ -1124,10 +1295,14 @@ class _Discovery:
     def _handle_file(self, path: Path, origin: Path, depth: int) -> None:
         suffix = path.suffix.lower()
         if suffix in AUDIO_EXTENSIONS:
+            if path.resolve() in self._consumed_images:
+                return
             self.files.append((path, path if origin.is_dir() else origin))
         elif suffix == ".cue":
-            # Splitting a single-image FLAC is out of scope; remember the cue
-            # so an incompletely mapped release can say why.
+            if path.resolve() in self._split_cues_done:
+                return
+            # A cue with no usable image is remembered so an incompletely
+            # mapped release can say why.
             self.cue_files.append(path)
         elif suffix in ARCHIVE_EXTENSIONS:
             self._extract(path, depth)

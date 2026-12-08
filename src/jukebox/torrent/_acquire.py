@@ -63,6 +63,7 @@ from jukebox.torrent._planner import AcquisitionPlan, plan
 from jukebox.torrent._qbittorrent import (
     TorrentComplete,
     TorrentFailure,
+    TorrentFailureReason,
     TorrentSource,
     info_hash_from_magnet,
     normalize_info_hash,
@@ -897,13 +898,31 @@ class AcquisitionRunner:
         info_hash = release.info_hash
         save_path: Path | None = None
         handle = None
+        restarted_from_cache = False
 
         while attempts < self.max_attempts:
             attempts += 1
             if handle is None:
+                add_source = source
+                if restarted_from_cache and info_hash:
+                    # A magnet or tracker download URL can leave qBittorrent
+                    # stuck at metaDL with zero peers while the same info
+                    # hash is healthy when its .torrent (with trackers) is
+                    # fetched from a public cache.  Drop the dead session and
+                    # retry from that copy.
+                    try:
+                        self.client.remove(info_hash, delete_files=True)
+                    except Exception:  # noqa: BLE001 - discarding is best effort
+                        log.warning("could not remove stalled torrent %s", info_hash)
+                    add_source = TorrentSource.torrent_url(
+                        f"https://itorrents.net/torrent/{info_hash}.torrent",
+                        name=release.title,
+                        info_hash=info_hash,
+                        download=True,
+                    )
                 save_path = self._save_path(acquisition, info_hash or release)
                 try:
-                    handle = self.client.add(source, save_path=str(save_path))
+                    handle = self.client.add(add_source, save_path=str(save_path))
                 except Exception as error:  # noqa: BLE001 - client boundary
                     last_reason = (
                         f"{REASON_DOWNLOAD}: {type(error).__name__}: {error}"
@@ -969,8 +988,24 @@ class AcquisitionRunner:
             last_reason = self._failure_reason(outcome)
             self._record_candidate(acquisition, release, reason=last_reason)
             self._update_torrent(info_hash, state="error", error=last_reason)
-            # Wait on the same persisted hash once more.  Re-adding would
-            # create a duplicate torrent and is exactly what resume avoids.
+            stalled = (
+                isinstance(outcome, TorrentFailure)
+                and getattr(outcome, "reason", None)
+                in (TorrentFailureReason.STALLED, "stalled")
+            )
+            if (
+                stalled
+                and info_hash
+                and not restarted_from_cache
+                and attempts < self.max_attempts
+            ):
+                # Retry the same hash once through the torrent cache rather
+                # than waiting on the same dead magnet a second time.  A hard
+                # completion timeout is not a dead swarm: leave that torrent
+                # in place so the next run can reattach to it.
+                restarted_from_cache = True
+                handle = None
+                continue
 
         return _DownloadResult(
             reason=last_reason or f"{REASON_DOWNLOAD}: release previously failed",
