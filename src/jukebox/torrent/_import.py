@@ -1715,6 +1715,11 @@ class LibraryImporter:
             _probe(partial)
             try:
                 tag_track = _tag_track(track, candidate)
+                if display_number is not None:
+                    # ``track_total`` on a playlist entry is the playlist
+                    # length, used only to size the filename number.  It is
+                    # not the album's track total and must not be tagged.
+                    tag_track = replace(tag_track, track_total=None)
                 tags.apply(
                     partial,
                     tag_track,

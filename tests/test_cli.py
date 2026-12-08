@@ -1241,6 +1241,7 @@ def test_occurrences_preserve_direct_album_playlist_and_artist_provenance():
     assert first.kind is OccurrenceKind.PLAYLIST_ENTRY
     assert first.key != second.key
     assert (first.position, second.position) == (1, 2)
+    assert (first.track.track_total, second.track.track_total) == (2, 2)
 
 
 def test_artist_expansion_uses_each_album_identity():

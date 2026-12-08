@@ -312,6 +312,33 @@ def test_playlist_entry_is_named_by_its_playlist_position(tmp_path):
     assert audio["album"] == ["Papercuts"]
 
 
+def test_long_playlist_pads_the_position_to_four_digits(tmp_path):
+    # A 1122-entry playlist must number its files 0001..1122, not 01..1122.
+    # The playlist length rides on track_total for naming only; the imported
+    # tags must keep the source album's identity (no album tracktotal).
+    source = tmp_path / "torrent"
+    track = make_track(16, title="New Divide", album="Papercuts")
+    write_flac(source / "16 - New Divide.flac", track)
+    occurrence = WantedOccurrence.playlist_entry(
+        replace(track, track_total=1122),
+        playlist_native_id="p1",
+        ordinal=42,
+        playlist_title="List",
+    )
+    importer = make_importer(tmp_path)
+
+    report = importer.import_completed(source, occurrences=[occurrence])
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path.name == "0042 - New Divide.flac"
+    audio = FLAC(str(item.path))
+    assert audio["tracknumber"] == ["16"]
+    # The source album's own tracktotal may survive, but the playlist length
+    # must never be written into the tags.
+    assert audio.get("tracktotal") != ["1122"]
+
+
 # ---------------------------------------------------------------------------
 # Album packs, extras and scene junk
 # ---------------------------------------------------------------------------

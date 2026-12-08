@@ -80,10 +80,13 @@ def occurrences_for(item: IntakeItem) -> list[WantedOccurrence]:
         ]
 
     # Playlist: the ordinal is the playlist position, duplicates retained.
+    # Carry the playlist length in ``track_total`` so naming can pad every
+    # position to the width the playlist needs (1122 tracks -> 0001..1122).
     playlist_title = getattr(item.metadata, "title", None)
+    total = len(item.tracks)
     return [
         WantedOccurrence.playlist_entry(
-            track,
+            replace(track, track_total=total),
             playlist_native_id=item.native_id,
             ordinal=position,
             playlist_title=playlist_title,
