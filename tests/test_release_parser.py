@@ -1239,6 +1239,51 @@ def test_space_separated_depth_rate_pair_is_a_hires_spec():
     assert parsed.quality == Quality.HIRES_192
 
 
+def test_hyphenated_bit_depth_before_the_rate_is_parsed():
+    # "24-bit/96 kHz" is as common as "24bit/96"; the hyphen used to hide the
+    # depth and leave the release ranked as an unknown FLAC spec.
+    for title, depth, rate, quality in (
+        (
+            "Pink Floyd - The Wall (1979) [FLAC 24-bit/96 kHz]",
+            24,
+            96.0,
+            Quality.HIRES_96,
+        ),
+        (
+            "Pink Floyd - The Wall (1979) [FLAC 16-bit/44.1 kHz]",
+            16,
+            44.1,
+            Quality.CD,
+        ),
+        (
+            "Pink Floyd - The Wall (1979) [FLAC 24-bit/192 kHz]",
+            24,
+            192.0,
+            Quality.HIRES_192,
+        ),
+        (
+            "Pink Floyd - The Wall (1979) [FLAC 24 bit / 48 kHz]",
+            24,
+            48.0,
+            Quality.HIRES_96,
+        ),
+    ):
+        parsed = parse(title)
+        assert parsed.bit_depth == depth, title
+        assert parsed.sample_rate == rate, title
+        assert parsed.quality == quality, title
+
+
+def test_bare_44_shorthand_normalises_to_44_1():
+    # LimeTorrents writes "[Flac 24 44]"; 44 is not a real rate but it is the
+    # site's shorthand for 44.1 kHz.
+    parsed = parse("Falling In Reverse  Popular Monster (2024 Rock) [Flac 24 44]")
+    assert parsed.format == "FLAC"
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate == 44.1
+    assert parsed.quality == Quality.HIRES_96
+
+
 def test_hires_tag_without_a_rate_is_ranked_as_96k():
     parsed = parse(
         "Linkin Park - Meteora [Deluxe Version] [2003] [2016] "

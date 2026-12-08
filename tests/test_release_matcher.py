@@ -767,6 +767,40 @@ def test_lime_torrents_title_without_a_separator_prefers_24bit_webflac():
     assert selection.selected[0].release is hires
 
 
+def test_hyphenated_bit_depth_outranks_a_healthier_cd_release():
+    wanted = track()
+    cd = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [FLAC 16/44.1]",
+        seeders=100,
+    )
+    hires = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [FLAC 24-bit/96 kHz]",
+        seeders=1,
+    )
+
+    selection = choose([cd, hires], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+    assert selection.selected[0].release is hires
+
+
+def test_44_shorthand_hires_spec_outranks_a_healthier_cd_release():
+    wanted = track()
+    cd = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [FLAC 16/44.1]",
+        seeders=100,
+    )
+    hires = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [Flac 24 44]",
+        seeders=1,
+    )
+
+    selection = choose([cd, hires], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+    assert selection.selected[0].release is hires
+
+
 def test_lime_torrents_double_space_title_matches_the_album():
     wanted = track(
         title="Night Crawling (feat. Billy Idol)",

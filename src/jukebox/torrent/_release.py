@@ -98,24 +98,31 @@ _MEDIA: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
-# 16/44.1, 16-44, 24/96, 24-96, 24bit-192kHz, [24/44], 24 bit / 96 kHz.
-# The optional unit is part of the pair: without it the depth/rate pass eats
-# "24bit-192" and strands "kHz" in the album title.
+# 16/44.1, 16-44, 24/96, 24-96, 24bit-192kHz, 24-bit/96 kHz, [24/44],
+# 24 bit / 96 kHz.  The optional unit is part of the pair: without it the
+# depth/rate pass eats "24bit-192" and strands "kHz" in the album title.
+# The unit may carry a hyphen ("24-bit/96") as well as no separator at all
+# ("24bit/96"); both are common in WEB release names, and missing the depth
+# left a Hi-Res release looking like an unknown FLAC spec.
 _DEPTH_RATE_RE = re.compile(
-    r"(?<!\d)(16|24|32)\s*(?:bit|bits)?\s*[/\-x×]\s*"
+    r"(?<!\d)(16|24|32)\s*(?:[-\s]?\s*(?:bit|bits))?\s*[/\-x×]\s*"
     r"(\d{2,3}(?:\.\d+)?)\s*(?:k?hz)?(?!\d)",
     re.IGNORECASE,
 )
 # "24 192" / "24 96": a bare space-separated depth/rate pair.  Common in
 # vinyl-rip names ("Meteora [German Vinyl 24 192 FLAC]").  Only trusted when
 # the name already names FLAC, so a track number cannot become a spec.
+# LimeTorrents shortens 44.1/88.2/176.4 to 44/88/176; those are normalised
+# after the match so a 24/44.1 release is not ranked as an unknown spec.
 _SPACED_DEPTH_RATE_RE = re.compile(
     r"(?<!\d)(16|24|32)\s+"
-    r"(384|352\.8|192|176\.4|96|88\.2|48|44\.1)(?!\d)",
+    r"(384|352\.8|192|176\.4|176|96|88\.2|88|48|44\.1|44)(?!\d)",
     re.IGNORECASE,
 )
-# 24bit, 24 bits
-_BIT_DEPTH_RE = re.compile(r"(?<!\d)(16|24|32)\s*(?:bit|bits)(?!\w)", re.IGNORECASE)
+# 24bit, 24 bits, 24-bit
+_BIT_DEPTH_RE = re.compile(
+    r"(?<!\d)(16|24|32)\s*[-\s]?\s*(?:bit|bits)(?!\w)", re.IGNORECASE
+)
 # 96kHz, 44.1 kHz, 192hz
 _SAMPLE_RATE_RE = re.compile(
     r"(?<!\d)(\d{2,3}(?:\.\d+)?)\s*(?:k?hz)(?!\w)", re.IGNORECASE
@@ -725,6 +732,7 @@ def _extract_audio_specs(
     sample_rate: float | None = None
 
     depth_rate = None
+    spaced_rate = False
     for match in _DEPTH_RATE_RE.finditer(raw):
         depth_rate = match
     if depth_rate is None and fmt == "FLAC":
@@ -732,9 +740,17 @@ def _extract_audio_specs(
         for match in _SPACED_DEPTH_RATE_RE.finditer(raw):
             overall = match
         depth_rate = overall
+        spaced_rate = overall is not None
     if depth_rate is not None:
         bit_depth = int(depth_rate.group(1))
         sample_rate = float(depth_rate.group(2))
+        if spaced_rate:
+            # "24 44" is the indexer shorthand for 24-bit/44.1 kHz.  Keeping
+            # the integer 44.0 would make the release lose a same-tier tie to
+            # 44.1.  "[24/44]" stays 44.0, as the table's parser contract says.
+            sample_rate = {44.0: 44.1, 88.0: 88.2, 176.0: 176.4}.get(
+                sample_rate, sample_rate
+            )
     else:
         depth_match = _BIT_DEPTH_RE.search(raw)
         if depth_match:
