@@ -801,6 +801,40 @@ def test_44_shorthand_hires_spec_outranks_a_healthier_cd_release():
     assert selection.selected[0].release is hires
 
 
+def test_unknown_codec_release_with_a_24bit_depth_outranks_cd():
+    # The torrent name names a 24-bit depth but omits the codec token
+    # ("[24bit Hi Res]").  It cannot be lossy and cannot be CD, so it must
+    # not rank below a known 16/44.1 release; the importer probes the bytes.
+    wanted = track()
+    cd = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [FLAC 16/44.1]",
+        seeders=100,
+    )
+    hires = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [24bit Hi Res]",
+        seeders=1,
+    )
+
+    selection = choose([cd, hires], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+    assert selection.selected[0].release is hires
+    assert selection.selected[0].quality is Quality.HIRES_96
+
+
+def test_unknown_codec_hires_release_respects_a_cd_ceiling():
+    wanted = track()
+    hires = make_release(
+        "Pink Floyd - The Dark Side of the Moon (1973) [24bit Hi Res]",
+        seeders=1,
+    )
+
+    selection = choose([hires], wanted, Quality.CD)
+
+    assert not selection.selected
+    assert selection.rejected[0].reason == CEILING
+
+
 def test_lime_torrents_double_space_title_matches_the_album():
     wanted = track(
         title="Night Crawling (feat. Billy Idol)",

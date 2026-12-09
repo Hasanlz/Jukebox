@@ -762,12 +762,23 @@ def _effective_quality(
     importer probes the bytes.  For selection we must still place it
     somewhere: CD is the conservative floor (never above a CD ceiling, and
     always below a known Hi-Res release).
+
+    A release that names no codec but *does* name a bit depth above 16 bits
+    cannot be a lossy file and cannot be CD, whatever codec it turns out to
+    be; it is ranked at the Hi-Res rung its depth and rate imply.  The
+    importer still probes the bytes and rejects anything it cannot import,
+    so this only changes what gets tried first.
     """
 
     if quality is not None:
         return quality
-    if str(_parsed(release).get("format") or "").upper() == "FLAC":
+    parsed = _parsed(release)
+    if str(parsed.get("format") or "").upper() == "FLAC":
         return Quality.CD
+    depth = _as_int(parsed.get("bit_depth")) or 0
+    if depth > 16:
+        rate = _as_float(parsed.get("sample_rate")) or 0.0
+        return Quality.HIRES_192 if rate > 96 else Quality.HIRES_96
     return None
 
 
