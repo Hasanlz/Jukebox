@@ -52,6 +52,23 @@ _NOT_ORIGINAL = (
     "string quartet",
 )
 
+_LIVE_WORD = re.compile(r"(?i)\blive\b")
+
+
+def _is_live_variant(wanted_title: str | None, row_title: object) -> bool:
+    """True when a search row is a live take the request did not ask for.
+
+    A live take by the same artist clears the title/artist/duration scores,
+    so without this it becomes an "alternate album" and the matcher happily
+    downloads it as though it were the studio recording ("Burning Bridges"
+    vs "Burning Bridges (Live)" on a later live album).  A wanted title that
+    itself says Live keeps its live rows.
+    """
+
+    if not row_title or not _LIVE_WORD.search(str(row_title)):
+        return False
+    return not _LIVE_WORD.search(wanted_title or "")
+
 
 class DeezerAlbumLookup:
     """Resolve a track's album once, caching every answer."""
@@ -161,6 +178,10 @@ class DeezerAlbumLookup:
             if not album_title:
                 continue
             if any(marker in album_title.casefold() for marker in _NOT_ORIGINAL):
+                continue
+            if _is_live_variant(track.title, row.get("title")):
+                # A live take on a later album is not a pack source for the
+                # studio recording, however well title and duration agree.
                 continue
             title_score = similarity(
                 clean_title(track.title), clean_title(row.get("title"))

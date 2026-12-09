@@ -118,6 +118,58 @@ def test_a_cover_or_karaoke_album_is_rejected():
     assert result[0].track.album is None
 
 
+def test_a_live_take_of_the_song_is_not_an_alternate_album():
+    # "Burning Bridges" the studio recording also exists as a live take on a
+    # later album.  Offering that album to the matcher would download the
+    # live recording in place of the studio one.
+    client = client_for(
+        {
+            "data": [
+                row(
+                    "Burning Bridges",
+                    "Delain",
+                    "Apocalypse & Chill",
+                    duration=254,
+                ),
+                row(
+                    "Burning Bridges (Live)",
+                    "Delain",
+                    "Dance with the Devil",
+                    duration=261,
+                ),
+            ]
+        }
+    )
+    wanted = occurrence(title="Burning Bridges", artist="Delain", duration=254)
+
+    result = enrich_occurrences([wanted], client=client)
+
+    enriched = result[0].track
+    assert enriched.album == "Apocalypse & Chill"
+    assert "Dance with the Devil" not in enriched.alternate_albums
+
+
+def test_only_a_live_take_available_leaves_the_album_unfilled():
+    client = client_for(
+        {
+            "data": [
+                row(
+                    "Burning Bridges (Live)",
+                    "Delain",
+                    "Dance with the Devil",
+                    duration=261,
+                ),
+            ]
+        }
+    )
+    wanted = occurrence(title="Burning Bridges", artist="Delain", duration=254)
+
+    result = enrich_occurrences([wanted], client=client)
+
+    assert result[0].track.album is None
+    assert result[0].track.alternate_albums == ()
+
+
 def test_a_credit_with_several_performers_matches_the_album_artist():
     # Spotify writes "Miley Cyrus, Billy Idol"; Deezer names the album artist
     # only.  Comparing the whole credit (0.67) would drop an exact result.
