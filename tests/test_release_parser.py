@@ -1284,6 +1284,16 @@ def test_bare_44_shorthand_normalises_to_44_1():
     assert parsed.quality == Quality.HIRES_96
 
 
+def test_dot_separated_depth_rate_pair_is_parsed_for_flac():
+    # Vinyl rips write "24.192" for 24-bit/192 kHz.  Without the dot the
+    # depth vanished and the release ranked as an unknown FLAC spec.
+    parsed = parse("Halestorm - The Strange Case Of... [FLAC 24.192] {VINYL}")
+    assert parsed.format == "FLAC"
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate == 192.0
+    assert parsed.quality == Quality.HIRES_192
+
+
 def test_hires_tag_without_a_rate_is_ranked_as_96k():
     parsed = parse(
         "Linkin Park - Meteora [Deluxe Version] [2003] [2016] "

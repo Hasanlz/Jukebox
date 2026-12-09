@@ -119,6 +119,16 @@ _SPACED_DEPTH_RATE_RE = re.compile(
     r"(384|352\.8|192|176\.4|176|96|88\.2|88|48|44\.1|44)(?!\d)",
     re.IGNORECASE,
 )
+# "24.192": a dot-separated depth/rate pair, common in vinyl-rip names
+# ("The Strange Case Of... [FLAC 24.192]").  Only trusted when the name
+# already names FLAC, for the same reason as the spaced form; the elided
+# "44" shorthand is deliberately not accepted here because "24.44" reads
+# like a decimal number.
+_DOTTED_DEPTH_RATE_RE = re.compile(
+    r"(?<!\d)(16|24|32)\."
+    r"(384|352\.8|192|176\.4|96|88\.2|48|44\.1)(?!\d)",
+    re.IGNORECASE,
+)
 # 24bit, 24 bits, 24-bit
 _BIT_DEPTH_RE = re.compile(
     r"(?<!\d)(16|24|32)\s*[-\s]?\s*(?:bit|bits)(?!\w)", re.IGNORECASE
@@ -741,6 +751,9 @@ def _extract_audio_specs(
             overall = match
         depth_rate = overall
         spaced_rate = overall is not None
+        if depth_rate is None:
+            for match in _DOTTED_DEPTH_RATE_RE.finditer(raw):
+                depth_rate = match
     if depth_rate is not None:
         bit_depth = int(depth_rate.group(1))
         sample_rate = float(depth_rate.group(2))
