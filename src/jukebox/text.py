@@ -44,7 +44,8 @@ _FEAT_NOISE = re.compile(
 # album matching everywhere.
 _ALBUM_NOISE = re.compile(
     r"[([{][^)\]}]*"
-    r"(?:original motion picture|motion picture|soundtrack|ost\b)"
+    r"(?:original motion picture|motion picture|soundtrack|ost\b"
+    r"|hi[\s-]?res|high[\s-]+resolution)"
     r"[^)\]}]*[)\]}]",
     re.IGNORECASE,
 )

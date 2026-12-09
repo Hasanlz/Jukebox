@@ -851,6 +851,29 @@ def test_lime_torrents_double_space_title_matches_the_album():
     assert selection.selected, selection.rejected
 
 
+def test_hires_descriptor_in_an_album_bracket_does_not_hide_the_album():
+    # LimeTorrents writes "Artist Year Album (MORA Hi Res) [FLAC ...]".  The
+    # Hi-Res marker describes the master, not the album name; leaving it in
+    # the release album made the album gate reject the only 24-bit source.
+    wanted = track(
+        title="I Fell In Love With The Devil",
+        artist="Avril Lavigne",
+        album_name="Head Above Water",
+        year=2019,
+    )
+    pack = make_release(
+        "Avril Lavigne  2019  Head Above Water (MORA Hi Res) "
+        "[FLAC 44 1khz24bit]",
+        seeders=7,
+    )
+
+    selection = choose([pack], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+    assert selection.selected[0].release is pack
+    assert selection.selected[0].quality is Quality.HIRES_96
+
+
 def test_album_queries_include_cleaned_and_year_variants():
     acquisition = album(
         title=f"{ALBUM} (Remastered)", year=YEAR, tracks_count=10
