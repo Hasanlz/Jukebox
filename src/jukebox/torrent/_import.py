@@ -439,6 +439,29 @@ def _same_audio(left: _AudioInfo, right: _AudioInfo) -> bool:
     )
 
 
+def _strictly_better(new: _AudioInfo, existing: _AudioInfo) -> bool:
+    """Whether replacing ``existing`` with ``new`` is an upgrade.
+
+    The Quality enum has only three rungs, so 24/48 and 24/96 both classify
+    as HIRES_96.  Comparing the enum alone refused a 24/96 master in favour
+    of an existing 24/48 copy.  Refine equal tiers by bit depth, then sample
+    rate, then lossy bitrate.
+    """
+
+    if new.quality is None or existing.quality is None:
+        return False
+
+    def rank(info: _AudioInfo) -> tuple[int, int, int, int]:
+        return (
+            int(info.quality),
+            info.bits_per_sample or 0,
+            info.sample_rate,
+            info.bitrate or 0,
+        )
+
+    return rank(new) > rank(existing)
+
+
 def _parse_filename(path: Path) -> dict[str, Any]:
     """Best-effort fields from the common scene/album folder patterns."""
     stem = path.name
@@ -1863,11 +1886,7 @@ class LibraryImporter:
             # safe only when the new audio is strictly better: this is the
             # upgrade path (a CD copy replaced by the hi-res one), not a
             # silent overwrite of better audio with worse.
-            upgrade = (
-                existing is not None
-                and existing.quality is not None
-                and info.quality > existing.quality
-            )
+            upgrade = existing is not None and _strictly_better(info, existing)
             if not upgrade:
                 return _Outcome(
                     ImportStatus.FAILED,

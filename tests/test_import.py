@@ -998,6 +998,45 @@ def test_rerun_never_overwrites_a_different_file(tmp_path):
     assert path.read_bytes() == replacement
 
 
+def test_rerun_upgrades_24_48_to_24_96_within_the_same_tier(tmp_path):
+    # Both files classify as HIRES_96, so comparing only the Quality enum
+    # treated the 24/96 master as "not strictly better" and refused to replace
+    # a 24/48 copy.
+    track = make_track(1, title="Song")
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    write_flac(old / "01 - Song.flac", track, sample_rate=48_000, bit_depth=24)
+    write_flac(new / "01 - Song.flac", track, sample_rate=96_000, bit_depth=24)
+    importer = make_importer(tmp_path, ceiling=Quality.HIRES_192)
+
+    first = importer.import_completed(old, occurrences=wanted(track))
+    path = first.tracks[0].path
+    assert FLAC(str(path)).info.sample_rate == 48_000
+
+    second = importer.import_completed(new, occurrences=wanted(track))
+
+    assert second.tracks[0].status is ImportStatus.IMPORTED
+    assert FLAC(str(path)).info.sample_rate == 96_000
+
+
+def test_rerun_does_not_downgrade_24_96_to_24_48(tmp_path):
+    track = make_track(1, title="Song")
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    write_flac(old / "01 - Song.flac", track, sample_rate=96_000, bit_depth=24)
+    write_flac(new / "01 - Song.flac", track, sample_rate=48_000, bit_depth=24)
+    importer = make_importer(tmp_path, ceiling=Quality.HIRES_192)
+
+    first = importer.import_completed(old, occurrences=wanted(track))
+    path = first.tracks[0].path
+
+    second = importer.import_completed(new, occurrences=wanted(track))
+
+    assert second.tracks[0].status is ImportStatus.FAILED
+    assert "refusing to overwrite" in second.tracks[0].reason
+    assert FLAC(str(path)).info.sample_rate == 96_000
+
+
 def test_partial_import_rerun_only_fills_the_missing_track(tmp_path):
     source = tmp_path / "torrent"
     first = make_track(1, title="First")
