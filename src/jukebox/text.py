@@ -50,6 +50,10 @@ _ALBUM_NOISE = re.compile(
     re.IGNORECASE,
 )
 
+# Scene naming appends the uploader in curly braces ("... {The.Pheonix}").
+# Braces never carry album identity, so the tag is noise wherever it sits.
+_ALBUM_BRACE_NOISE = re.compile(r"\{[^}]*\}")
+
 
 def normalize(text: str | None) -> str:
     """Fold case, accents and punctuation so two spellings can compare."""
@@ -78,10 +82,11 @@ def clean_title(title: str) -> str:
 
 
 def clean_album(album: str | None) -> str:
-    """Album name without its soundtrack wording."""
+    """Album name without its soundtrack wording or uploader brace tag."""
     if album is None:
         return ""
-    return re.sub(r"\s+", " ", _ALBUM_NOISE.sub(" ", album)).strip()
+    cleaned = _ALBUM_BRACE_NOISE.sub(" ", _ALBUM_NOISE.sub(" ", album))
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 def similarity(left: str | None, right: str | None) -> float:

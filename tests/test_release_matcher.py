@@ -874,6 +874,27 @@ def test_hires_descriptor_in_an_album_bracket_does_not_hide_the_album():
     assert selection.selected[0].quality is Quality.HIRES_96
 
 
+def test_curly_uploader_tag_in_an_album_name_does_not_hide_the_album():
+    # TPB writes "Artist - Album (Flac) Year {Uploader}".  The brace tag
+    # names the uploader, not the album; leaving it in the release album
+    # made the album gate reject a well-seeded FLAC pack.
+    wanted = track(
+        title="Angel",
+        artist="Theory of a Deadman",
+        album_name="Savages",
+        year=2014,
+    )
+    pack = make_release(
+        "Theory Of A Deadman - Savages (Flac) 2014 {The.Pheonix}",
+        seeders=12,
+    )
+
+    selection = choose([pack], wanted, Quality.HIRES_192)
+
+    assert selection.selected, selection.rejected
+    assert selection.selected[0].release is pack
+
+
 def test_album_queries_include_cleaned_and_year_variants():
     acquisition = album(
         title=f"{ALBUM} (Remastered)", year=YEAR, tracks_count=10
