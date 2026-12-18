@@ -13,11 +13,14 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+import httpx
 
 from jukebox import cli
+from jukebox.deezer._search import enrich_occurrences as deezer_enrich_occurrences
 from jukebox.domain import Album, Playlist, Quality, Release, Track
 from jukebox.intake import AlbumTracks, FakePlatform, IntakeItem
-from jukebox.queue._model import OccurrenceKind
+from jukebox.queue import SqliteQueue
+from jukebox.queue._model import OccurrenceKind, WantedOccurrence
 from jukebox.torrent import (
     ImportedTrack,
     ImportResult,
@@ -175,6 +178,7 @@ def track(
         native_id=native_id,
         year=2020,
         disc_number=1,
+        cover_url=f"https://cover.example/{native_id}.jpg",
     )
 
 
@@ -1084,6 +1088,125 @@ def test_limit_leaves_the_rest_pending_and_a_rerun_finishes_them(
     assert code == 0
     assert "1 done" in captured.out
     assert set(wanted_rows(db).values()) == {"complete"}
+
+
+def test_resume_reenriches_incomplete_queue_rows_and_persists_them(
+    tmp_path, monkeypatch, capsys
+):
+    configure_env(monkeypatch)
+    db = tmp_path / "q.sqlite3"
+    incomplete_track = Track(
+        id="t1",
+        title="In the End",
+        artist="Linkin Park",
+        duration_seconds=216,
+        platform="spotify",
+        native_id="t1",
+    )
+    complete_track = Track(
+        id="t2",
+        title="Numb",
+        artist="Linkin Park",
+        album="Meteora",
+        track_number=1,
+        duration_seconds=185,
+        platform="spotify",
+        native_id="t2",
+        year=2003,
+        disc_number=1,
+        cover_url="https://cdn.example/meteora.jpg",
+    )
+    queue = SqliteQueue(db)
+    incomplete = WantedOccurrence.direct(incomplete_track)
+    complete = WantedOccurrence.direct(complete_track)
+    queue.add_occurrences([incomplete, complete])
+    queue.close()
+
+    payloads = {
+        "/search": {
+            "data": [
+                {
+                    "title": "In the End",
+                    "duration": 216,
+                    "artist": {"name": "Linkin Park"},
+                    "album": {
+                        "id": 99,
+                        "title": "Hybrid Theory",
+                        "release_date": None,
+                    },
+                }
+            ]
+        },
+        "/album/99": {
+            "id": 99,
+            "title": "Hybrid Theory",
+            "release_date": "2000-10-24",
+            "cover_xl": "https://cdn.example/hybrid-xl.jpg",
+        },
+        "/album/99/tracks": {
+            "data": [
+                {
+                    "title": "In the End",
+                    "duration": 216,
+                    "artist": {"name": "Linkin Park"},
+                    "track_position": 8,
+                    "disk_number": 1,
+                }
+            ]
+        },
+    }
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        return httpx.Response(200, json=payloads[request.url.path])
+
+    deezer_client = httpx.Client(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(
+        cli,
+        "enrich_occurrences",
+        lambda occurrences: deezer_enrich_occurrences(
+            occurrences, client=deezer_client
+        ),
+    )
+    wire(
+        monkeypatch,
+        platform=FakePlatform("spotify"),
+        indexer=FakeIndexer(),
+        client=FakeClient(),
+    )
+
+    code = cli.main(
+        [
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(db),
+            "--quality",
+            "cd",
+            "--limit",
+            "0",
+        ]
+    )
+
+    assert code == 0
+    assert [url.path for url in calls] == [
+        "/search",
+        "/album/99",
+        "/album/99/tracks",
+    ]
+    reopened = SqliteQueue(db)
+    try:
+        enriched = reopened.occurrence(incomplete.key).track
+        untouched = reopened.occurrence(complete.key).track
+    finally:
+        reopened.close()
+    assert enriched.album == "Hybrid Theory"
+    assert enriched.year == 2000
+    assert enriched.track_number == 8
+    assert enriched.disc_number == 1
+    assert enriched.cover_url == "https://cdn.example/hybrid-xl.jpg"
+    assert untouched == complete_track
 
 
 def test_metadata_failure_is_visible_and_not_a_crash(

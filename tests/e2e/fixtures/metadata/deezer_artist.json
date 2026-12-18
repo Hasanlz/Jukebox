@@ -35,7 +35,8 @@
           "disc_number": 1,
           "year": 2019,
           "platform": "deezer",
-          "native_id": "d1"
+          "native_id": "d1",
+          "cover_url": "https://cover.example/d1.jpg"
         },
         {
           "id": "d2",
@@ -49,7 +50,8 @@
           "disc_number": 1,
           "year": 2019,
           "platform": "deezer",
-          "native_id": "d2"
+          "native_id": "d2",
+          "cover_url": "https://cover.example/d2.jpg"
         }
       ]
     },
@@ -77,7 +79,8 @@
           "disc_number": 1,
           "year": 2022,
           "platform": "deezer",
-          "native_id": "d3"
+          "native_id": "d3",
+          "cover_url": "https://cover.example/d3.jpg"
         },
         {
           "id": "d4",
@@ -91,7 +94,8 @@
           "disc_number": 1,
           "year": 2022,
           "platform": "deezer",
-          "native_id": "d4"
+          "native_id": "d4",
+          "cover_url": "https://cover.example/d4.jpg"
         }
       ]
     }

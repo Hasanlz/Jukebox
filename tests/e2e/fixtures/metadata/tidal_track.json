@@ -15,6 +15,7 @@
     "disc_number": 1,
     "year": 2021,
     "platform": "tidal",
-    "native_id": "501"
+    "native_id": "501",
+    "cover_url": "https://cover.example/501.jpg"
   }
 }

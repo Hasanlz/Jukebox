@@ -24,7 +24,8 @@
       "disc_number": 1,
       "year": 2020,
       "platform": "spotify",
-      "native_id": "s1"
+      "native_id": "s1",
+      "cover_url": "https://cover.example/s1.jpg"
     },
     {
       "id": "s2",
@@ -38,7 +39,8 @@
       "disc_number": 1,
       "year": 2020,
       "platform": "spotify",
-      "native_id": "s2"
+      "native_id": "s2",
+      "cover_url": "https://cover.example/s2.jpg"
     },
     {
       "id": "s1",
@@ -52,7 +54,8 @@
       "disc_number": 1,
       "year": 2020,
       "platform": "spotify",
-      "native_id": "s1"
+      "native_id": "s1",
+      "cover_url": "https://cover.example/s1.jpg"
     }
   ]
 }

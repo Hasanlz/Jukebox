@@ -26,7 +26,8 @@
       "disc_number": 1,
       "year": 2020,
       "platform": "qobuz",
-      "native_id": "q1"
+      "native_id": "q1",
+      "cover_url": "https://cover.example/q1.jpg"
     },
     {
       "id": "q2",
@@ -40,7 +41,8 @@
       "disc_number": 1,
       "year": 2020,
       "platform": "qobuz",
-      "native_id": "q2"
+      "native_id": "q2",
+      "cover_url": "https://cover.example/q2.jpg"
     },
     {
       "id": "q3",
@@ -54,7 +56,8 @@
       "disc_number": 1,
       "year": 2020,
       "platform": "qobuz",
-      "native_id": "q3"
+      "native_id": "q3",
+      "cover_url": "https://cover.example/q3.jpg"
     }
   ]
 }

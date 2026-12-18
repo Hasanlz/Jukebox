@@ -132,6 +132,9 @@ class Queue(ABC):
     ) -> None: ...
 
     @abstractmethod
+    def set_occurrence_track(self, key: str, track: Track) -> None: ...
+
+    @abstractmethod
     def complete_occurrence(
         self, key: str, imported_path: str, *, satisfied_by: str | None = None
     ) -> None: ...
@@ -304,6 +307,12 @@ class InMemoryQueue(Queue):
             if imported_path is not None
             else occurrence.imported_path,
         )
+
+    def set_occurrence_track(self, key: str, track: Track) -> None:
+        occurrence = self._occurrences.get(key)
+        if occurrence is None:
+            return
+        self._occurrences[key] = replace(occurrence, track=track)
 
     def complete_occurrence(
         self, key: str, imported_path: str, *, satisfied_by: str | None = None
@@ -690,6 +699,13 @@ class SqliteQueue(Queue):
                     " WHERE key = ?",
                     (status.value, reason, imported_path, key),
                 )
+
+    def set_occurrence_track(self, key: str, track: Track) -> None:
+        with self._db:
+            self._db.execute(
+                "UPDATE wanted SET track_json = ? WHERE key = ?",
+                (json.dumps(_track_to_dict(track)), key),
+            )
 
     def complete_occurrence(
         self, key: str, imported_path: str, *, satisfied_by: str | None = None

@@ -36,7 +36,7 @@ from typing import Any
 
 from jukebox.domain import Quality, Release, Track
 from jukebox.deezer._metadata import DeezerMetadata
-from jukebox.deezer._search import enrich_occurrences
+from jukebox.deezer._search import enrich_occurrences, needs_enrichment
 from jukebox.intake import (
     IntakeItem,
     IntakeResult,
@@ -644,6 +644,28 @@ def _enqueue(
     return occurrences
 
 
+def _re_enrich_queue(queue: SqliteQueue) -> None:
+    """Fill missing metadata on queued occurrences and persist the changes.
+
+    Resume runs do not revisit the source playlists, so rows queued before a
+    richer enrichment pass (or without album fields at all) would otherwise
+    stay incomplete through import and tagging.  Complete rows are skipped
+    entirely.
+    """
+
+    incomplete = [
+        occurrence
+        for occurrence in queue.occurrences()
+        if needs_enrichment(occurrence.track)
+    ]
+    if not incomplete:
+        return
+    enriched = enrich_occurrences(incomplete)
+    for original, updated in zip(incomplete, enriched):
+        if updated.track != original.track:
+            queue.set_occurrence_track(original.key, updated.track)
+
+
 def _print_intake_failures(result: IntakeResult, reporter: Reporter) -> bool:
     failed = False
     for failure in result.failures:
@@ -1118,6 +1140,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.urls:
             _enqueue(queue, result, reporter, enrich=not args.no_enrich)
+        elif not args.no_enrich:
+            _re_enrich_queue(queue)
 
         plans = plan(queue.occurrences(), args.limit, include_complete=True)
         work = [item for item in plans if item.occurrences]

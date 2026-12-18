@@ -14,15 +14,31 @@ from jukebox.domain import Track
 from jukebox.queue._model import WantedOccurrence
 
 
-def track(title="In the End", artist="Linkin Park", album=None, duration=216):
+def track(
+    title="In the End",
+    artist="Linkin Park",
+    album=None,
+    duration=216,
+    *,
+    year=None,
+    track_number=None,
+    disc_number=None,
+    cover_url=None,
+    album_artist=None,
+):
     return Track(
         id="t1",
         title=title,
         artist=artist,
         album=album,
+        track_number=track_number,
         duration_seconds=duration,
+        album_artist=album_artist,
         platform="spotify",
         native_id="t1",
+        year=year,
+        disc_number=disc_number,
+        cover_url=cover_url,
     )
 
 
@@ -30,12 +46,17 @@ def occurrence(**kwargs):
     return WantedOccurrence.direct(track(**kwargs))
 
 
-def row(title, artist, album, duration=216, release_date=None):
+def row(
+    title, artist, album, duration=216, release_date=None, album_id=None
+):
+    album_payload = {"title": album, "release_date": release_date}
+    if album_id is not None:
+        album_payload["id"] = album_id
     return {
         "title": title,
         "duration": duration,
         "artist": {"name": artist},
-        "album": {"title": album, "release_date": release_date},
+        "album": album_payload,
     }
 
 
@@ -65,15 +86,140 @@ def test_missing_album_is_filled_from_the_album_pack():
     assert result[0].key == occurrence().key
 
 
-def test_existing_album_is_never_overwritten_and_is_not_looked_up():
+def test_complete_track_is_never_looked_up():
     calls = []
     client = client_for({"data": []}, calls=calls)
-    original = occurrence(album="Meteora")
+    original = occurrence(
+        album="Meteora",
+        year=2003,
+        track_number=1,
+        disc_number=1,
+        cover_url="https://cdn.example/meteora.jpg",
+    )
 
     result = enrich_occurrences([original], client=client)
 
     assert result[0] is original
     assert calls == []
+
+
+def test_missing_year_track_disc_and_cover_are_filled_from_album_endpoints():
+    calls = []
+    payloads = {
+        "/search": {
+            "data": [
+                row(
+                    "In the End",
+                    "Linkin Park",
+                    "Hybrid Theory",
+                    duration=216,
+                    album_id=99,
+                )
+            ]
+        },
+        "/album/99": {
+            "id": 99,
+            "title": "Hybrid Theory",
+            "release_date": "2000-10-24",
+            "cover_xl": "https://cdn.example/hybrid-xl.jpg",
+            "cover_big": "https://cdn.example/hybrid-big.jpg",
+        },
+        "/album/99/tracks": {
+            "data": [
+                {
+                    "title": "Papercut",
+                    "duration": 185,
+                    "artist": {"name": "Linkin Park"},
+                    "track_position": 1,
+                    "disk_number": 1,
+                },
+                {
+                    "title": "In the End",
+                    "duration": 216,
+                    "artist": {"name": "Linkin Park"},
+                    "track_position": 8,
+                    "disk_number": 2,
+                },
+            ]
+        },
+    }
+
+    def handler(request):
+        calls.append(request.url)
+        return httpx.Response(200, json=payloads[request.url.path])
+
+    result = enrich_occurrences(
+        [occurrence()],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    enriched = result[0].track
+    assert enriched.album == "Hybrid Theory"
+    assert enriched.album_artist == "Linkin Park"
+    assert enriched.year == 2000
+    assert enriched.track_number == 8
+    assert enriched.disc_number == 2
+    assert enriched.cover_url == "https://cdn.example/hybrid-xl.jpg"
+    assert [url.path for url in calls] == [
+        "/search",
+        "/album/99",
+        "/album/99/tracks",
+    ]
+
+
+def test_existing_values_are_not_overwritten_while_missing_ones_are_filled():
+    payloads = {
+        "/search": {
+            "data": [
+                row(
+                    "In the End",
+                    "Linkin Park",
+                    "Hybrid Theory",
+                    album_id=99,
+                )
+            ]
+        },
+        "/album/99": {
+            "id": 99,
+            "title": "Hybrid Theory",
+            "release_date": "2000-10-24",
+            "cover_xl": "https://cdn.example/new-cover.jpg",
+        },
+        "/album/99/tracks": {
+            "data": [
+                {
+                    "title": "In the End",
+                    "duration": 216,
+                    "artist": {"name": "Linkin Park"},
+                    "track_position": 8,
+                    "disk_number": 2,
+                }
+            ]
+        },
+    }
+
+    def handler(request):
+        return httpx.Response(200, json=payloads[request.url.path])
+
+    original = occurrence(
+        album="Hybrid Theory",
+        year=1999,
+        disc_number=1,
+        cover_url="https://cdn.example/existing.jpg",
+        album_artist="Linkin Park",
+    )
+    result = enrich_occurrences(
+        [original],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    enriched = result[0].track
+    assert enriched.album == "Hybrid Theory"
+    assert enriched.year == 1999
+    assert enriched.disc_number == 1
+    assert enriched.cover_url == "https://cdn.example/existing.jpg"
+    assert enriched.album_artist == "Linkin Park"
+    assert enriched.track_number == 8
 
 
 def test_other_albums_with_the_same_recording_become_pack_candidates():
