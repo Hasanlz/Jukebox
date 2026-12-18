@@ -11,6 +11,7 @@ from jukebox.queue import SqliteQueue
 from jukebox.queue._model import WantedOccurrence, grouping_key
 from jukebox.text import (
     clean_album,
+    clean_album_tag,
     clean_title,
     duration_score,
     normalize,
@@ -444,6 +445,18 @@ def test_shared_text_helpers_keep_the_matcher_contract():
     assert (
         clean_album("La La Land (Original Motion Picture Soundtrack)")
         == "La La Land"
+    )
+    assert clean_album_tag("Papercuts [24Bit/192kHz]") == "Papercuts"
+    assert clean_album_tag("Head Above Water (MORA Hi Res)") == "Head Above Water"
+    assert clean_album_tag("Savages {The.Pheonix}") == "Savages"
+    assert clean_album_tag("Album (FLAC)") == "Album"
+    assert clean_album_tag("Album [WEB]") == "Album"
+    assert clean_album_tag("Album (Spider Web)") == "Album (Spider Web)"
+    assert clean_album_tag("Album (Shape)") == "Album (Shape)"
+    # Edition wording identifies the source release and must survive.
+    assert (
+        clean_album_tag("Fallen (Deluxe Edition / Remastered 2023)")
+        == "Fallen (Deluxe Edition / Remastered 2023)"
     )
     assert similarity("", "anything") == 0.0
     assert duration_score(None, 100) == 0.5

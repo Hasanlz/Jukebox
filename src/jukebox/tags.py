@@ -13,6 +13,7 @@ from mutagen.flac import FLAC, Picture
 
 from jukebox.bytesource import ByteSource
 from jukebox.domain import Track
+from jukebox.text import clean_album_tag
 
 log = logging.getLogger(__name__)
 
@@ -42,9 +43,16 @@ def apply(
 
 def _apply_flac(path, track, cover_url, source) -> None:
     audio = FLAC(str(path))
+    # A torrent file carries the uploader's tags (comments, encoder tools,
+    # replaygain, UUID keys, stale totals/date, ...).  Clear every inherited
+    # comment and picture first so only the canonical metadata below remains
+    # and absent fields are not left behind from the source release.
+    if audio.tags is not None:
+        audio.tags.clear()
+    audio.clear_pictures()
     audio["title"] = track.title
     audio["artist"] = track.artist
-    audio["album"] = track.album or ""
+    audio["album"] = clean_album_tag(track.album)
     audio["albumartist"] = track.album_artist or track.artist
     if track.track_number is not None:
         audio["tracknumber"] = str(track.track_number)
@@ -54,20 +62,18 @@ def _apply_flac(path, track, cover_url, source) -> None:
         audio["discnumber"] = str(track.disc_number)
     if track.year is not None:
         audio["date"] = str(track.year)
-    audio.clear_pictures()
     if cover_url:
         try:
             audio.add_picture(_cover(cover_url, source))
         except Exception as error:
             log.warning("cover art skipped: %s", error)
-    audio.save()
+    audio.save(deleteid3=True)
 
 
 def _apply_mp3(path, track, cover_url, source) -> None:
     from mutagen.id3 import (
         APIC,
         ID3,
-        ID3NoHeaderError,
         TALB,
         TDRC,
         TIT2,
@@ -77,15 +83,13 @@ def _apply_mp3(path, track, cover_url, source) -> None:
         TRCK,
     )
 
-    try:
-        audio = ID3(str(path))
-    except ID3NoHeaderError:
-        # A raw MPEG stream (or a mislabeled file) has no ID3 header yet;
-        # saving a new ID3 block prepends one without touching the audio.
-        audio = ID3()
+    # Start from a fresh tag instead of loading the source's ID3 block: the
+    # importer must not preserve unknown frames (TXXX UUIDs, COMM uploader
+    # notes, encoder settings, stale TRCK/TPOS/TDRC) or old cover art.
+    audio = ID3()
     audio.setall("TIT2", [TIT2(text=track.title)])
     audio.setall("TPE1", [TPE1(text=track.artist)])
-    audio.setall("TALB", [TALB(text=track.album or "")])
+    audio.setall("TALB", [TALB(text=clean_album_tag(track.album))])
     audio.setall("TPE2", [TPE2(text=track.album_artist or track.artist)])
     if track.track_number is not None:
         total = (
@@ -107,7 +111,7 @@ def _apply_mp3(path, track, cover_url, source) -> None:
             audio.setall("APIC", [APIC(mime=mime, type=3, data=data)])
         except Exception as error:
             log.warning("cover art skipped: %s", error)
-    audio.save(str(path))
+    audio.save(str(path), v1=0)
 
 
 def _cover(url: str, source: ByteSource) -> Picture:

@@ -17,7 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from mutagen.flac import FLAC
+from mutagen.flac import FLAC, Picture
 from mutagen.mp3 import MP3
 
 import jukebox.torrent._import as importer_module
@@ -67,6 +67,20 @@ def mp3_bytes(*, frames: int = 200) -> bytes:
 class NullSource(ByteSource):
     def stream(self, url: str, start: int) -> ByteResponse:
         return ByteResponse(status=200, length=0, chunks=iter(()))
+
+
+class ImageSource(ByteSource):
+    def __init__(self, payload: bytes = b"\xff\xd8\xff\xe0cover") -> None:
+        self.payload = payload
+        self.urls: list[str] = []
+
+    def stream(self, url: str, start: int) -> ByteResponse:
+        self.urls.append(url)
+        return ByteResponse(
+            status=200,
+            length=len(self.payload),
+            chunks=iter((self.payload,)),
+        )
 
 
 class FakeLyrics(LyricsSource):
@@ -206,6 +220,341 @@ def test_single_track_imports_tags_names_and_lyrics(tmp_path):
 
     assert source / "01 - Song.flac" in report.used_files
     assert report.ok
+
+
+def _dirty_flac(path: Path, track: Track) -> None:
+    write_flac(path, track)
+    audio = FLAC(str(path))
+    audio["COMMENT"] = "https://thepiratebay.org/search.php?q=user:V3nom"
+    audio["ENCODER"] = "Lavf61.1.100"
+    audio["Ripping Tool"] = "Exact Audio Copy (Secure Mode)"
+    audio["GENRE"] = "Metal"
+    audio["COMPOSER"] = "None"
+    audio["REPLAYGAIN_TRACK_GAIN"] = "-5.54 dB"
+    audio["07f42305-3c75-529c-ba48-09435e88980d"] = "10006001"
+    audio["album dynamic range"] = "5"
+    audio["TRACKTOTAL"] = "20"
+    audio["TOTALTRACKS"] = "20"
+    audio["DISCTOTAL"] = "1"
+    audio["ALBUM ARTIST"] = "Old Album Artist"
+    picture = Picture()
+    picture.type = 3
+    picture.mime = "image/jpeg"
+    picture.data = b"\xff\xd8\xff\xe0old-cover"
+    audio.add_picture(picture)
+    audio.save()
+
+
+def test_flac_tag_writer_replaces_dirty_tags_with_clean_canonical_metadata(tmp_path):
+    path = write_flac(tmp_path / "song.flac")
+    _dirty_flac(path, make_track(7, title="Old Title", artist="Old Artist"))
+    source = ImageSource()
+    track = make_track(
+        1,
+        title="Platform Title",
+        artist="Platform Artist",
+        album="Album [24Bit/192kHz]",
+        album_artist="Album Artist",
+        track_total=12,
+        disc_number=1,
+        year=2020,
+        cover_url="https://cover.example/front.jpg",
+    )
+
+    tags.apply(path, track, track.cover_url, source, audio_format=".flac")
+
+    audio = FLAC(str(path))
+    assert sorted(key.lower() for key in audio.keys()) == [
+        "album",
+        "albumartist",
+        "artist",
+        "date",
+        "discnumber",
+        "title",
+        "tracknumber",
+        "tracktotal",
+    ]
+    assert audio["title"] == ["Platform Title"]
+    assert audio["artist"] == ["Platform Artist"]
+    assert audio["album"] == ["Album"]
+    assert audio["albumartist"] == ["Album Artist"]
+    assert audio["tracknumber"] == ["1"]
+    assert audio["tracktotal"] == ["12"]
+    assert audio["discnumber"] == ["1"]
+    assert audio["date"] == ["2020"]
+    assert [picture.data for picture in audio.pictures] == [source.payload]
+    assert audio.pictures[0].type == 3
+    assert source.urls == ["https://cover.example/front.jpg"]
+
+
+def test_flac_tag_writer_clears_stale_source_fields_and_art(tmp_path):
+    path = tmp_path / "song.flac"
+    old_track = make_track(
+        5,
+        title="Old",
+        artist="Old",
+        album="Album",
+        track_total=10,
+        disc_number=2,
+        year=1999,
+    )
+    write_flac(path, old_track)
+    audio = FLAC(str(path))
+    audio["COMMENT"] = "uploader"
+    picture = Picture()
+    picture.type = 3
+    picture.mime = "image/jpeg"
+    picture.data = b"\xff\xd8\xff\xe0old"
+    audio.add_picture(picture)
+    audio.save()
+    track = Track(
+        id="t1",
+        title="Song",
+        artist="Artist",
+        album="Album",
+    )
+
+    tags.apply(path, track, None, NullSource(), audio_format=".flac")
+
+    audio = FLAC(str(path))
+    assert sorted(key.lower() for key in audio.keys()) == [
+        "album",
+        "albumartist",
+        "artist",
+        "title",
+    ]
+    assert audio["albumartist"] == ["Artist"]
+    assert audio.pictures == []
+
+
+def test_mp3_tag_writer_replaces_dirty_tags_with_clean_canonical_metadata(tmp_path):
+    from mutagen.id3 import APIC, COMM, ID3, TCON, TCOM, TDRC, TIT2, TALB, TPOS, TRCK, TXXX
+
+    path = tmp_path / "song.mp3"
+    path.write_bytes(mp3_bytes())
+    dirty = ID3()
+    dirty.add(TIT2(text="Old Title"))
+    dirty.add(TALB(text="Old Album"))
+    dirty.add(TRCK(text="5/10"))
+    dirty.add(TPOS(text="2/3"))
+    dirty.add(TDRC(text="1999"))
+    dirty.add(TCON(text="Metal"))
+    dirty.add(TCOM(text="None"))
+    dirty.add(TXXX(encoding=3, desc="uuid", text=["10006001"]))
+    dirty.add(COMM(encoding=3, lang="eng", desc="", text=["uploader"]))
+    dirty.add(APIC(mime="image/jpeg", type=3, data=b"\xff\xd8\xff\xe0old"))
+    dirty.save(str(path))
+
+    source = ImageSource()
+    track = make_track(
+        1,
+        title="Platform Title",
+        artist="Platform Artist",
+        album="Album (FLAC)",
+        album_artist="Album Artist",
+        track_total=12,
+        disc_number=1,
+        year=2020,
+        cover_url="https://cover.example/front.jpg",
+    )
+    tags.apply(path, track, track.cover_url, source, audio_format=".mp3")
+
+    audio = MP3(str(path)).tags
+    assert sorted(audio.keys()) == ["APIC:", "TALB", "TDRC", "TIT2", "TPE1", "TPE2", "TPOS", "TRCK"]
+    assert audio["TIT2"].text == ["Platform Title"]
+    assert audio["TPE1"].text == ["Platform Artist"]
+    assert audio["TALB"].text == ["Album"]
+    assert audio["TPE2"].text == ["Album Artist"]
+    assert audio["TRCK"].text == ["1/12"]
+    assert audio["TPOS"].text == ["1"]
+    assert str(audio["TDRC"].text[0]) == "2020"
+    assert audio["APIC:"].data == source.payload
+
+    # Retagging with absent optional fields removes the stale frames and
+    # old cover instead of leaving the source values behind.
+    minimal = Track(
+        id="t1",
+        title="Song",
+        artist="Artist",
+        album="Album",
+    )
+    tags.apply(path, minimal, None, NullSource(), audio_format=".mp3")
+    audio = MP3(str(path)).tags
+    assert sorted(audio.keys()) == ["TALB", "TIT2", "TPE1", "TPE2"]
+
+
+def test_import_drops_inherited_torrent_tags(tmp_path):
+    source = tmp_path / "torrent"
+    track = make_track(
+        1,
+        title="Song",
+        artist="Artist",
+        album="Album",
+        track_total=12,
+        disc_number=1,
+        year=2020,
+    )
+    _dirty_flac(source / "01 - Song.flac", track)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    audio = FLAC(str(item.path))
+    assert sorted(key.lower() for key in audio.keys()) == [
+        "album",
+        "albumartist",
+        "artist",
+        "date",
+        "discnumber",
+        "title",
+        "tracknumber",
+        "tracktotal",
+    ]
+    assert audio["album"] == ["Album"]
+    assert audio["date"] == ["2020"]
+    assert audio["discnumber"] == ["1"]
+    assert audio.pictures == []
+
+
+def test_tagging_failure_fails_the_import_instead_of_leaving_dirty_tags(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "torrent"
+    track = make_track(1, title="Song")
+    _dirty_flac(source / "01 - Song.flac", track)
+    importer = make_importer(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("cannot write tags")
+
+    monkeypatch.setattr(tags, "apply", fail)
+    report = importer.import_completed(source, occurrences=wanted(track))
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "cannot write tags" in (item.reason or "")
+    assert not list((tmp_path / "library").rglob("*.flac"))
+    assert not list((tmp_path / "library").rglob("*.part"))
+
+
+def test_import_clears_source_disc_and_date_when_platform_lacks_them(tmp_path):
+    source = tmp_path / "torrent"
+    source_track = make_track(
+        1,
+        title="Song",
+        artist="Artist",
+        album="Album",
+        track_total=10,
+        disc_number=2,
+        year=1999,
+    )
+    _dirty_flac(source / "01 - Song.flac", source_track)
+    wanted_track = make_track(
+        1,
+        title="Song",
+        artist="Artist",
+        album="Album",
+        track_total=14,
+        disc_number=None,
+        year=None,
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(wanted_track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    audio = FLAC(str(item.path))
+    assert audio.get("discnumber") is None
+    assert audio.get("date") is None
+    assert audio.get("tracknumber") == ["1"]
+    assert audio.get("tracktotal") == ["14"]
+
+
+def test_import_keeps_source_release_album_without_format_suffix(tmp_path):
+    source = tmp_path / "torrent"
+    source_track = make_track(
+        16,
+        title="Song",
+        artist="Artist",
+        album="Papercuts [24Bit/192kHz]",
+        album_artist="Artist",
+        track_total=20,
+        disc_number=1,
+        year=2024,
+    )
+    write_flac(source / "16 - Song.flac", source_track)
+    wanted_track = make_track(
+        1,
+        title="Song",
+        artist="Artist",
+        album="Wanted Album",
+        track_number=None,
+        track_total=14,
+        year=None,
+        disc_number=None,
+    )
+    occurrence = WantedOccurrence.playlist_entry(
+        wanted_track,
+        playlist_native_id="p1",
+        ordinal=1,
+        playlist_title="List",
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=[occurrence]
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    audio = FLAC(str(item.path))
+    assert audio["title"] == ["Song"]
+    assert audio["artist"] == ["Artist"]
+    assert audio["album"] == ["Papercuts"]
+    assert audio["tracknumber"] == ["16"]
+    assert audio["discnumber"] == ["1"]
+    assert audio["date"] == ["2024"]
+    assert audio.get("tracktotal") is None
+
+
+def test_format_suffix_in_source_album_does_not_override_platform_metadata(tmp_path):
+    source = tmp_path / "torrent"
+    source_track = make_track(
+        1,
+        title="Song",
+        artist="Artist",
+        album="Album [24Bit/192kHz]",
+        track_total=10,
+        disc_number=1,
+        year=1999,
+    )
+    write_flac(source / "01 - Song.flac", source_track)
+    wanted_track = make_track(
+        1,
+        title="Song",
+        artist="Artist",
+        album="Album",
+        track_total=12,
+        disc_number=1,
+        year=2020,
+    )
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(wanted_track)
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    audio = FLAC(str(item.path))
+    assert audio["album"] == ["Album"]
+    assert audio["tracknumber"] == ["1"]
+    assert audio["tracktotal"] == ["12"]
+    assert audio["discnumber"] == ["1"]
+    assert audio["date"] == ["2020"]
 
 
 def test_audio_from_an_alternate_album_keeps_the_source_album_tags(tmp_path):

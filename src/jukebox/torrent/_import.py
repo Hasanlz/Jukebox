@@ -47,7 +47,12 @@ from jukebox.domain import Quality, Track
 from jukebox.lyrics import LyricsSource
 from jukebox.naming import Naming
 from jukebox.queue._model import OccurrenceKind, WantedOccurrence
-from jukebox.text import duration_score, normalize, similarity
+from jukebox.text import (
+    clean_album_tag,
+    duration_score,
+    normalize,
+    similarity,
+)
 
 log = logging.getLogger(__name__)
 
@@ -767,8 +772,8 @@ def _tag_track(track: Track, candidate: _Candidate) -> Track:
     from a release that was never downloaded.
     """
 
-    album = (candidate.album or "").strip()
-    if not album or normalize(album) == normalize(track.album):
+    album = clean_album_tag(candidate.album)
+    if not album or normalize(album) == normalize(clean_album_tag(track.album)):
         return track
     return replace(
         track,
@@ -906,18 +911,20 @@ def _assign(
 
 def _resolve_track(track: Track, candidate: _Candidate) -> Track:
     changes: dict[str, Any] = {}
-    if track.track_number is None and candidate.track_number is not None:
-        changes["track_number"] = candidate.track_number
-    if track.disc_number is None and candidate.disc_number is not None:
-        changes["disc_number"] = candidate.disc_number
+    # Only fill fields the platform did not supply.  Track/disc/year are
+    # deliberately not copied from the source file's tags: those tags belong
+    # to the uploader's release file, not the platform's metadata, and the
+    # tag writer must clear them when the platform has no value.  The one
+    # intentional exception is a track taken from a *different* release,
+    # where ``_tag_track`` keeps that source release's album identity.
     if track.album is None and candidate.album:
-        changes["album"] = candidate.album
+        album = clean_album_tag(candidate.album)
+        if album:
+            changes["album"] = album
     if track.album_artist is None:
         resolved_album_artist = candidate.album_artist or candidate.artist
         if resolved_album_artist:
             changes["album_artist"] = resolved_album_artist
-    if track.year is None and candidate.year is not None:
-        changes["year"] = candidate.year
     if track.duration_seconds is None and candidate.duration is not None:
         changes["duration_seconds"] = int(round(candidate.duration))
     return replace(track, **changes) if changes else track
@@ -1907,22 +1914,21 @@ class LibraryImporter:
             if partial.stat().st_size != candidate.path.stat().st_size:
                 raise OSError("copy was incomplete")
             _probe(partial)
-            try:
-                tag_track = _tag_track(track, candidate)
-                if display_number is not None:
-                    # ``track_total`` on a playlist entry is the playlist
-                    # length, used only to size the filename number.  It is
-                    # not the album's track total and must not be tagged.
-                    tag_track = replace(tag_track, track_total=None)
-                tags.apply(
-                    partial,
-                    tag_track,
-                    tag_track.cover_url,
-                    source,
-                    audio_format=extension,
-                )
-            except Exception as error:
-                log.warning("tagging skipped for %s: %s", track.title, error)
+            tag_track = _tag_track(track, candidate)
+            if display_number is not None:
+                # ``track_total`` on a playlist entry is the playlist
+                # length, used only to size the filename number.  It is
+                # not the album's track total and must not be tagged.
+                tag_track = replace(tag_track, track_total=None)
+            # A tagging failure must not leave the source's dirty tags in
+            # the library; the outer handler discards the partial file.
+            tags.apply(
+                partial,
+                tag_track,
+                tag_track.cover_url,
+                source,
+                audio_format=extension,
+            )
             os.replace(partial, path)
             self._write_lyrics(track, path, options)
             return _Outcome(

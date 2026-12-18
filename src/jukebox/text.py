@@ -54,6 +54,25 @@ _ALBUM_NOISE = re.compile(
 # Braces never carry album identity, so the tag is noise wherever it sits.
 _ALBUM_BRACE_NOISE = re.compile(r"\{[^}]*\}")
 
+# Release format decoration that sometimes leaks into an album tag or a
+# filename-derived album ("Album [24Bit/192kHz]", "Album (FLAC)",
+# "Album (MORA Hi Res)").  Only brackets that name a technical format are
+# removed, so edition brackets like "(Deluxe Edition)" stay part of the
+# source release's identity.
+_ALBUM_FORMAT_NOISE = re.compile(
+    r"(?:[([{][^)\]}]*"
+    r"(?:"
+    r"(?<![A-Za-z0-9])(?:flac|alac|wav|ape|mp3|ogg|aac|opus|wma|dsd"
+    r"|hi[\s._-]?res(?:olution)?|high[\s._-]?resolution"
+    r"|web[\s._-]?dl|lossless|(?:cd|vinyl)[\s._-]?rip)(?![A-Za-z0-9])"
+    r"|\b\d{1,2}\s*[-\s]?\s*(?:bit|bits)\b"
+    r"|\b\d{2,3}(?:\.\d+)?\s*k?hz\b"
+    r"|\b\d{1,2}\s*[/\-x×]\s*\d{2,3}(?:\.\d+)?\b"
+    r")[^)\]}]*[)\]}]"
+    r"|[\[(]\s*(?:web|vinyl|cd|lossless)\s*[\])])",
+    re.IGNORECASE,
+)
+
 
 def normalize(text: str | None) -> str:
     """Fold case, accents and punctuation so two spellings can compare."""
@@ -86,6 +105,20 @@ def clean_album(album: str | None) -> str:
     if album is None:
         return ""
     cleaned = _ALBUM_BRACE_NOISE.sub(" ", _ALBUM_NOISE.sub(" ", album))
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def clean_album_tag(album: str | None) -> str:
+    """Album name safe to write into a file's tags.
+
+    Strips uploader braces and technical format suffixes, but keeps edition
+    and soundtrack wording because it identifies the release the audio came
+    from (the importer deliberately preserves the source release's album
+    identity when it differs from the platform's album).
+    """
+    if album is None:
+        return ""
+    cleaned = _ALBUM_BRACE_NOISE.sub(" ", _ALBUM_FORMAT_NOISE.sub(" ", album))
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
