@@ -772,14 +772,28 @@ def _extract_audio_specs(
         if rate_match:
             sample_rate = float(rate_match.group(1))
 
-    # A bare 192/96 in a FLAC title is a sample rate.  In an MP3 title the
-    # same number is a bitrate, which _extract_bitrate owns.
+    # A bare 192/96 in a bracketed FLAC spec is a sample rate.  In an MP3
+    # title the same number is a bitrate, which _extract_bitrate owns.  Never
+    # scan the whole title: track counts ("192 tracks"), years and album
+    # numbers are not sample rates.
     if sample_rate is None and fmt == "FLAC":
-        for token in ("384", "352.8", "192", "176.4", "96", "88.2", "48", "44.1"):
-            if re.search(
-                rf"(?<![\d.]){re.escape(token)}(?![\d.])", raw
+        for bracket in _BRACKET_RE.finditer(raw):
+            content = bracket.group(1)
+            for marker in (
+                _TRACK_COUNT_RE,
+                _YEAR_RE,
+                _MULTI_DISC_RE,
+                _DISC_WORD_RE,
+                _DISC_TRACK_RE,
             ):
-                sample_rate = float(token)
+                content = marker.sub(" ", content)
+            for token in ("384", "352.8", "192", "176.4", "96", "88.2", "48", "44.1"):
+                if re.search(
+                    rf"(?<![\d.]){re.escape(token)}(?![\d.])", content
+                ):
+                    sample_rate = float(token)
+                    break
+            if sample_rate is not None:
                 break
 
     if bit_depth not in (16, 24, 32):

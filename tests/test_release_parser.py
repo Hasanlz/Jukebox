@@ -1392,3 +1392,33 @@ def test_media_track_count_and_edition_words_in_names_survive_parsing(
 
     assert parsed.artist == artist, title
     assert parsed.album == album, title
+
+
+# ---------------------------------------------------------------------------
+# Issue #84: bare numbers outside technical metadata are not sample rates
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Artist - Complete Works (2020) [FLAC 24bit] 192 tracks",
+        "Artist - Album (2020) FLAC 24bit 48 tracks",
+        "48 tracks FLAC 24bit",
+        "Artist - 192 (2020) [FLAC 24bit]",
+        "Artist - Album (2020) [FLAC 24bit] 192",
+        "Artist - Album (2020) [FLAC 24bit] 96",
+    ],
+)
+def test_bare_numbers_outside_bracketed_specs_are_not_sample_rates(title):
+    parsed = parse(title)
+
+    assert parsed.bit_depth == 24, title
+    assert parsed.sample_rate is None, title
+    assert parsed.quality is Quality.HIRES_96, title
+
+
+def test_bracketed_bare_rate_still_works():
+    parsed = parse("Adele - 25 (2015) [FLAC 192]")
+
+    assert parsed.sample_rate == 192.0
