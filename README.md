@@ -308,6 +308,10 @@ curl -fsSL https://raw.githubusercontent.com/Hasanlz/Jukebox/main/bootstrap.sh |
 powershell -c "irm https://raw.githubusercontent.com/Hasanlz/Jukebox/main/bootstrap.ps1 | iex"
 ```
 
+## License
+
+MIT — see [`LICENSE`](LICENSE).
+
 ## Design docs
 
 - [`CONTEXT.md`](CONTEXT.md) — domain glossary
