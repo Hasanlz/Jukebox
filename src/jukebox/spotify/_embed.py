@@ -271,13 +271,23 @@ class EmbedSpotify:
 
     # -- internals ----------------------------------------------------
     def _entry_id(self, entry: dict[str, Any]) -> str:
-        identifier = payload_id(entry)
-        if identifier:
-            return identifier
-        uri = str(entry.get("uri") or "")
-        if uri.startswith("spotify:track:"):
-            return uri.rsplit(":", 1)[-1]
-        return ""
+        uri = str(entry.get("uri") or "").strip()
+        if uri:
+            if not uri.startswith("spotify:track:"):
+                return ""
+            identifier = uri[len("spotify:track:") :]
+            return identifier if identifier and ":" not in identifier else ""
+        if (
+            entry.get("isLocal")
+            or entry.get("is_local")
+            or entry.get("isEpisode")
+            or entry.get("is_episode")
+        ):
+            return ""
+        kind = entry.get("type") or entry.get("__typename") or entry.get("kind")
+        if kind is not None and str(kind).strip().lower() not in ("", "track"):
+            return ""
+        return payload_id(entry)
 
     @staticmethod
     def _album_entries(entity: dict[str, Any]) -> list[dict[str, Any]]:

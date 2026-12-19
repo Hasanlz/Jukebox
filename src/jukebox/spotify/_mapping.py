@@ -86,12 +86,25 @@ def image_url(value: Any) -> str | None:
     return best[1] if best else None
 
 
+_URI_ENTITY_TYPES = frozenset({"track", "album", "artist", "playlist"})
+
+
 def native_id(payload: dict[str, Any]) -> str:
+    uri = _text(payload.get("uri")) or ""
+    uri_identifier = ""
+    if uri.startswith("spotify:"):
+        parts = uri.split(":")
+        if (
+            len(parts) != 3
+            or parts[1] not in _URI_ENTITY_TYPES
+            or not parts[2]
+        ):
+            return ""
+        uri_identifier = parts[2]
     value = payload.get("id")
     if value:
         return str(value)
-    uri = _text(payload.get("uri")) or ""
-    return uri.rsplit(":", 1)[-1] if ":" in uri else ""
+    return uri_identifier
 
 
 def duration_seconds(value: Any) -> int | None:

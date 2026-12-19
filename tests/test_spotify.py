@@ -680,3 +680,68 @@ def test_spotify_package_exposes_no_audio_methods():
     adapter = EmbedSpotify(http=embed_client({}))
     assert not hasattr(adapter, "stream")
     assert not hasattr(adapter, "qualities")
+
+
+def test_embed_playlist_and_album_skip_episodes_and_local_files():
+    entity = {
+        "id": "p1",
+        "name": "Mix",
+        "trackList": [
+            {
+                "uri": "spotify:track:t1",
+                "title": "Song",
+                "subtitle": "Artist",
+                "duration": 100000,
+            },
+            {
+                "uri": "spotify:episode:ep1",
+                "title": "Podcast Episode",
+                "subtitle": "Show",
+                "duration": 300000,
+            },
+            {
+                "uri": "spotify:local:Artist:Album:Title:123",
+                "title": "Local File",
+                "subtitle": "Artist",
+                "duration": 120000,
+            },
+            {
+                "id": "ep2",
+                "uri": "spotify:episode:ep2",
+                "title": "Episode with id",
+                "subtitle": "Show",
+            },
+            {"id": "loc2", "isLocal": True, "title": "Flagged local", "subtitle": "Artist"},
+            {"id": "ep3", "type": "episode", "title": "Typed episode", "subtitle": "Show"},
+        ],
+    }
+    adapter = EmbedSpotify(
+        http=embed_client({"/embed/playlist/p1": entity}),
+        sleep=lambda _seconds: None,
+    )
+
+    tracks = adapter.playlist_tracks("p1")
+
+    assert [(track.id, track.title) for track in tracks] == [("t1", "Song")]
+
+    album_entity = {
+        "id": "a1",
+        "name": "Album",
+        "artists": [{"name": "Artist"}],
+        "trackList": entity["trackList"],
+    }
+    album_adapter = EmbedSpotify(
+        http=embed_client({"/embed/album/a1": album_entity}),
+        sleep=lambda _seconds: None,
+    )
+    assert [t.id for t in album_adapter.album_tracks("a1")] == ["t1"]
+
+
+def test_mapping_native_id_rejects_non_track_uri_types():
+    from jukebox.spotify._mapping import native_id
+
+    assert native_id({"uri": "spotify:track:t1"}) == "t1"
+    assert native_id({"uri": "spotify:album:a1"}) == "a1"
+    assert native_id({"uri": "spotify:episode:ep1"}) == ""
+    assert native_id({"uri": "spotify:show:s1"}) == ""
+    assert native_id({"uri": "spotify:local:Artist:Album:Title:123"}) == ""
