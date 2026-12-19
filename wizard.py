@@ -128,18 +128,44 @@ def pause(text: str = "Press Enter to continue") -> None:
         cancel()
 
 
-def confirm(text: str) -> bool:
-    if DEFAULTS:
+def _parse_bool(reply: str, default: bool) -> bool | None:
+    value = reply.strip().lower()
+    if not value:
+        return default
+    if value in ("y", "yes", "true"):
         return True
-    reply = _read(f"  {YELLOW}? {text} [y/N]{RESET} ").strip().lower()
-    return reply in ("y", "yes")
+    if value in ("n", "no", "false"):
+        return False
+    return None
+
+
+def ask_bool(text: str, default: bool = False) -> bool:
+    """Ask a yes/no question accepting y/yes/true and n/no/false."""
+    if DEFAULTS:
+        return default
+    marker = "Y/n" if default else "y/N"
+    while True:
+        reply = _read(f"  {YELLOW}? {text} [{marker}]{RESET} ")
+        if reply is None:
+            cancel()
+        parsed = _parse_bool(reply, default)
+        if parsed is not None:
+            return parsed
+        warn("please answer yes or no")
+
+
+def confirm(text: str) -> bool:
+    return ask_bool(text, default=False)
 
 
 def ask(prompt: str, default: str = "") -> str:
     if DEFAULTS:
         return default
     suffix = f" {DIM}[Enter = {default}]{RESET}" if default else ""
-    return _read(f"  {BOLD}{prompt}{RESET}{suffix} ").strip() or default
+    reply = _read(f"  {BOLD}{prompt}{RESET}{suffix} ")
+    if reply is None:
+        cancel()
+    return reply.strip() or default
 
 
 def ask_secret(prompt: str) -> str:
@@ -379,15 +405,17 @@ def stage_preferences(settings: dict) -> dict:
     say("   cd = 16-bit/44.1 kHz · hires96 = 24-bit/96 kHz · hires = 24-bit/192 kHz")
     quality = ask("quality (cd/hires96/hires)", settings["quality"]).lower()
     settings["quality"] = quality if quality in ("cd", "hires96", "hires") else "hires"
-    lyrics = ask("save synced lyrics (.lrc) alongside files? (y/n)",
-                 "y" if settings["lyrics"] else "n").lower()
-    settings["lyrics"] = lyrics != "n"
-    lossy = ask("allow MP3 when no lossless release exists? (y/n)",
-                "y" if settings["allow_lossy"] else "n").lower()
-    settings["allow_lossy"] = lossy == "y"
-    better = ask("allow a release above the quality ceiling? (y/n)",
-                 "y" if settings["allow_better"] else "n").lower()
-    settings["allow_better"] = better == "y"
+    lyrics = ask_bool("save synced lyrics (.lrc) alongside files?",
+                      default=settings["lyrics"])
+    settings["lyrics"] = lyrics
+    settings["allow_lossy"] = ask_bool(
+        "allow MP3 when no lossless release exists?",
+        default=settings["allow_lossy"],
+    )
+    settings["allow_better"] = ask_bool(
+        "allow a release above the quality ceiling?",
+        default=settings["allow_better"],
+    )
     return settings
 
 

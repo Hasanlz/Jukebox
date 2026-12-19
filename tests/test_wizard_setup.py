@@ -168,3 +168,43 @@ def test_load_settings_preserves_limit_and_qbittorrent_timeouts(wizard, monkeypa
     assert settings["qbittorrent_completion_timeout"] == 1200.0
 
 
+# -- issue 69: yes/no prompts accept yes and no ------------------------------
+
+
+def test_stage_preferences_parses_yes_and_no(wizard, monkeypatch):
+    answers = {
+        "library": "/music",
+        "quality (cd": "cd",
+        "lyrics": "no",
+        "MP3": "yes",
+        "above": "no",
+    }
+
+    def fake_read(prompt=""):
+        for key, value in answers.items():
+            if key in prompt:
+                return value
+        raise AssertionError(f"unexpected prompt: {prompt}")
+
+    monkeypatch.setattr(wizard, "_read", fake_read)
+    settings = {
+        "download_dir": "/old",
+        "quality": "hires",
+        "lyrics": True,
+        "allow_lossy": False,
+        "allow_better": True,
+    }
+    result = wizard.stage_preferences(settings)
+    assert result["lyrics"] is False
+    assert result["allow_lossy"] is True
+    assert result["allow_better"] is False
+
+
+def test_ask_bool_reprompts_on_unrecognized_answer(wizard, monkeypatch):
+    replies = iter(["maybe", "yes"])
+    monkeypatch.setattr(wizard, "_read", lambda prompt="": next(replies))
+    assert wizard.ask_bool("ok?", default=False) is True
+    assert wizard._parse_bool("TRUE", False) is True
+    assert wizard._parse_bool("no", True) is False
+
+
