@@ -30,6 +30,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -1056,6 +1057,94 @@ def _audit_extracted(root: Path) -> int:
     return total
 
 
+_MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_VERBOSE_DATE = (
+    rf"(?:{_MONTHS}\s+\d{{1,2}}\s+(?:\d{{1,2}}:\d{{2}}|\d{{4}})"
+    r"|\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\s+[+-]\d{4})?"
+    r"|\d{2}-\d{2}-\d{4}\s+\d{1,2}:\d{2})"
+)
+_VERBOSE_MEMBER = re.compile(
+    rf"^(?P<mode>[-dlbcps?][rwxstST-]{{9}}\S*)\s+(?P<before>.+?)"
+    rf"\s+(?P<date>{_VERBOSE_DATE})\s+(?P<name>.*)$"
+)
+_VERBOSE_MODE = {
+    "-": stat.S_IFREG,
+    "d": stat.S_IFDIR,
+    "l": stat.S_IFLNK,
+    "c": stat.S_IFCHR,
+    "b": stat.S_IFBLK,
+    "p": stat.S_IFIFO,
+    "s": stat.S_IFSOCK,
+}
+
+
+def _verbose_mode(token: str) -> int | None:
+    if not token:
+        return None
+    return _VERBOSE_MODE.get(token[0])
+
+
+def _parse_verbose_members(
+    output: str,
+) -> tuple[list[tuple[str, int, int | None]], list[str]]:
+    entries: list[tuple[str, int, int | None]] = []
+    unmatched: list[str] = []
+    for raw in output.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        match = _VERBOSE_MEMBER.match(line)
+        if match is None:
+            unmatched.append(line)
+            continue
+        tokens = match.group("before").split()
+        if not tokens or not tokens[-1].isdigit():
+            unmatched.append(line)
+            continue
+        name = match.group("name").strip()
+        if not name:
+            unmatched.append(line)
+            continue
+        entries.append(
+            (name, int(tokens[-1]), _verbose_mode(match.group("mode")))
+        )
+    return entries, unmatched
+
+
+def _parse_unrar_key_values(output: str) -> list[tuple[str, int, int | None]]:
+    entries: list[tuple[str, int, int | None]] = []
+    current: dict[str, str] = {}
+
+    def flush() -> None:
+        name = current.get("name", "").strip()
+        if not name:
+            return
+        kind = current.get("type", "").strip().lower()
+        mode: int | None = stat.S_IFREG
+        if "link" in kind or "symbol" in kind:
+            mode = stat.S_IFLNK
+        elif "dir" in kind:
+            mode = stat.S_IFDIR
+        size_text = current.get("size", "0").strip()
+        try:
+            size = int(size_text.split()[0]) if size_text else 0
+        except ValueError:
+            size = 0
+        entries.append((name, size, mode))
+
+    for line in output.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            flush()
+            current = {}
+            continue
+        if ":" in stripped:
+            key, _, value = stripped.partition(":")
+            current[key.strip().lower()] = value.strip()
+    flush()
+    return entries
+
+
 _CUE_TRACK = re.compile(r"^TRACK\s+(\d+)\s+AUDIO", re.IGNORECASE)
 _CUE_TITLE = re.compile(r'^TITLE\s+"?(.*?)"?$', re.IGNORECASE)
 _CUE_PERFORMER = re.compile(r'^PERFORMER\s+"?(.*?)"?$', re.IGNORECASE)
@@ -1569,41 +1658,133 @@ class _Discovery:
         if tool is None:
             raise _UnsupportedArchive("no extraction tool is installed")
         name = Path(tool).name
+        compressed: Sequence[int]
         if name == "bsdtar":
-            listing = self._run([tool, "-tf", str(path)])
-            names = [line for line in listing.splitlines() if line.strip()]
-            sizes: list[int] = []
-            compressed: list[int] = []
+            entries = self._list_bsdtar(tool, path)
+            compressed = [path.stat().st_size]
         elif name in {"7z", "7za", "7zz"}:
             names, sizes, compressed = self._list_7z(tool, path)
+            entries = [
+                (member, size, None) for member, size in zip(names, sizes)
+            ]
         elif name == "unrar":
-            listing = self._run([tool, "lb", str(path)])
-            names = [line for line in listing.splitlines() if line.strip()]
-            sizes = []
-            compressed = []
+            entries = self._list_unrar(tool, path)
+            compressed = [path.stat().st_size]
         else:  # pragma: no cover - defensive
             raise _UnsupportedArchive(f"unsupported extraction tool: {name}")
-        for member in names:
-            _member_path(member, 0)
-        if sizes:
-            _archive_limits(
-                sizes,
-                compressed,
-                max_bytes=self._budget,
-                max_ratio=self._options.max_archive_ratio,
-                max_members=self._options.max_archive_members,
-            )
+        sizes = [entry[1] for entry in entries]
+        _archive_limits(
+            sizes,
+            compressed,
+            max_bytes=self._budget,
+            max_ratio=self._options.max_archive_ratio,
+            max_members=self._options.max_archive_members,
+        )
+        for member, size, mode in entries:
+            _member_target(destination, member, size, mode)
         if name == "bsdtar":
             command = [tool, "-xf", str(path), "-C", str(destination), "--no-same-owner"]
         elif name in {"7z", "7za", "7zz"}:
             command = [tool, "x", "-y", f"-o{destination}", str(path)]
         else:
             command = [tool, "x", "-y", str(path), str(destination) + os.sep]
-        self._run(command)
+        self._run_extract(command, destination)
         extracted = _audit_extracted(destination)
         if extracted > self._budget:
             raise _ArchiveError("archive exceeds the extracted-size cap")
+        declared = sum(sizes)
+        if declared and extracted > declared:
+            raise _ArchiveError("archive extracted more bytes than declared")
         self._budget -= extracted
+
+    def _list_bsdtar(
+        self, tool: str, path: Path
+    ) -> list[tuple[str, int, int | None]]:
+        output = self._run([tool, "-tvf", str(path)])
+        entries, _unmatched = _parse_verbose_members(output)
+        if entries:
+            return entries
+        # Tolerate minimal/fake tools that answer the listing request with
+        # one bare member name per line.
+        return [
+            (line.strip(), 0, None)
+            for line in output.splitlines()
+            if line.strip()
+        ]
+
+    def _list_unrar(
+        self, tool: str, path: Path
+    ) -> list[tuple[str, int, int | None]]:
+        output = self._run([tool, "lt", str(path)])
+        entries, _unmatched = _parse_verbose_members(output)
+        if entries:
+            return entries
+        entries = _parse_unrar_key_values(output)
+        if entries:
+            return entries
+        return [
+            (line.strip(), 0, None)
+            for line in output.splitlines()
+            if line.strip()
+        ]
+
+    def _run_extract(self, command: Sequence[str], destination: Path) -> None:
+        """Run an external extractor while enforcing the remaining budget.
+
+        Preflight listings can lie or be unavailable; monitoring the
+        destination and killing the child as soon as it exceeds the budget
+        keeps a decompression bomb from filling the disk first.
+        """
+
+        deadline = time.monotonic() + 120
+        with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+            try:
+                process = subprocess.Popen(
+                    list(command),
+                    stdout=stdout_file,
+                    stderr=stderr_file,
+                    shell=False,
+                )
+            except OSError as error:
+                raise _UnsupportedArchive(str(error)) from error
+            failure: BaseException | None = None
+            try:
+                while True:
+                    try:
+                        total = _audit_extracted(destination)
+                        if total > self._budget:
+                            failure = _ArchiveError(
+                                "archive exceeds the extracted-size cap"
+                            )
+                            break
+                    except _ArchiveError as error:
+                        failure = error
+                        break
+                    except OSError:
+                        pass
+                    if process.poll() is not None:
+                        break
+                    if time.monotonic() > deadline:
+                        failure = _ArchiveError(
+                            f"{Path(command[0]).name} timed out"
+                        )
+                        break
+                    time.sleep(0.005)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+            if failure is not None:
+                raise failure
+            stdout_file.seek(0)
+            stderr_file.seek(0)
+            stdout = stdout_file.read().decode("utf-8", "replace")
+            stderr = stderr_file.read().decode("utf-8", "replace")
+            if process.returncode != 0:
+                message = (stderr or stdout).strip()
+                if _looks_missing_tool(Exception(message)):
+                    raise _UnsupportedArchive(message or "extraction tool failed")
+                raise _ArchiveError(message or f"{Path(command[0]).name} failed")
 
     def _external_tool(self, kind: str) -> str | None:
         candidates = (

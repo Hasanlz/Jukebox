@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import stat
 import struct
+import sys
 from dataclasses import replace
 import shutil
 import subprocess
@@ -1295,6 +1296,161 @@ def test_7z_extracts_through_py7zr(tmp_path, monkeypatch):
 
     assert report.tracks[0].status is ImportStatus.IMPORTED
     assert report.tracks[0].path.name.endswith("01 - Song.flac")
+
+
+def _write_fake_extractor(
+    directory: Path,
+    name: str,
+    list_flag: str,
+    listing: str,
+    extraction: str = "",
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    tool = directory / name
+    body = "\n".join(
+        "    " + line for line in extraction.strip().splitlines()
+    )
+    tool.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys, time\n"
+        "args = sys.argv[1:]\n"
+        f"if args and args[0] == {list_flag!r}:\n"
+        f"    sys.stdout.write({listing!r})\n"
+        "    raise SystemExit(0)\n"
+        "if args and args[0] in ('-xf', 'x'):\n"
+        "    dest = (\n"
+        "        args[-1] if args[0] == 'x' else args[args.index('-C') + 1]\n"
+        "    )\n"
+        "    os.makedirs(dest, exist_ok=True)\n"
+        f"{body}\n"
+        "    raise SystemExit(0)\n"
+        "sys.stderr.write(f'unexpected args: {args!r}\\n')\n"
+        "raise SystemExit(2)\n",
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+    return tool
+
+
+def _use_fake_extractor(monkeypatch, tool: Path, name: str) -> None:
+    monkeypatch.setattr(importer_module, "_optional_module", lambda module: None)
+    monkeypatch.setattr(
+        importer_module,
+        "_which",
+        lambda candidate: str(tool) if candidate == name else None,
+    )
+
+
+def test_external_bsdtar_size_cap_is_checked_before_extraction(
+    tmp_path, monkeypatch
+):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "pack.rar"
+    archive.write_bytes(b"Rar!\x1a\x07\x00fake")
+    marker = tmp_path / "extracted.marker"
+    tool = _write_fake_extractor(
+        tmp_path / "bin",
+        "bsdtar",
+        "-tvf",
+        "-rw-r--r--  0 0 0 5242880 Jan  1  2020 big.flac\n",
+        f"open({str(marker)!r}, 'w').write('ran')\n"
+        "open(os.path.join(dest, 'big.flac'), 'wb').write(b'x' * (5 * 1024 * 1024))",
+    )
+    _use_fake_extractor(monkeypatch, tool, "bsdtar")
+    importer = make_importer(tmp_path, max_extracted_bytes=1024)
+
+    report = importer.import_completed(archive, occurrences=wanted(track))
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "size cap" in (item.reason or "")
+    assert not marker.exists()
+
+
+def test_external_bsdtar_symlink_member_is_rejected_before_extraction(
+    tmp_path, monkeypatch
+):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "pack.rar"
+    archive.write_bytes(b"Rar!\x1a\x07\x00fake")
+    marker = tmp_path / "extracted.marker"
+    tool = _write_fake_extractor(
+        tmp_path / "bin",
+        "bsdtar",
+        "-tvf",
+        "lrwxrwxrwx  0 0 0 10 Jan  1  2020 link.flac -> /etc/passwd\n",
+        f"open({str(marker)!r}, 'w').write('ran')",
+    )
+    _use_fake_extractor(monkeypatch, tool, "bsdtar")
+    importer = make_importer(tmp_path)
+
+    report = importer.import_completed(archive, occurrences=wanted(track))
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "symlink" in (item.reason or "")
+    assert not marker.exists()
+
+
+def test_external_extraction_is_killed_when_destination_exceeds_budget(
+    tmp_path, monkeypatch
+):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "pack.rar"
+    archive.write_bytes(b"Rar!\x1a\x07\x00fake")
+    done = tmp_path / "done.marker"
+    tool = _write_fake_extractor(
+        tmp_path / "bin",
+        "bsdtar",
+        "-tvf",
+        "-rw-r--r--  0 0 0 1 Jan  1  2020 big.flac\n",
+        "path = os.path.join(dest, 'big.flac')\n"
+        "with open(path, 'wb') as handle:\n"
+        "    for _ in range(50):\n"
+        "        handle.write(b'x' * 1024)\n"
+        "        handle.flush()\n"
+        "        time.sleep(0.02)\n"
+        f"open({str(done)!r}, 'w').write('done')",
+    )
+    _use_fake_extractor(monkeypatch, tool, "bsdtar")
+    importer = make_importer(tmp_path, max_extracted_bytes=1024)
+
+    report = importer.import_completed(archive, occurrences=wanted(track))
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "size cap" in (item.reason or "")
+    assert not done.exists()
+
+
+def test_external_unrar_listing_checks_size_cap_before_extraction(
+    tmp_path, monkeypatch
+):
+    track = make_track(1, title="Song")
+    archive = tmp_path / "pack.rar"
+    archive.write_bytes(b"Rar!\x1a\x07\x00fake")
+    marker = tmp_path / "extracted.marker"
+    listing = (
+        " Attributes      Size     Date    Time   Name\n"
+        "----------- ---------  ---------- -----  ----\n"
+        " -rw-r--r--     5242880  2020-01-01 12:00  big.flac\n"
+    )
+    tool = _write_fake_extractor(
+        tmp_path / "bin",
+        "unrar",
+        "lt",
+        listing,
+        f"open({str(marker)!r}, 'w').write('ran')",
+    )
+    _use_fake_extractor(monkeypatch, tool, "unrar")
+    importer = make_importer(tmp_path, max_extracted_bytes=1024)
+
+    report = importer.import_completed(archive, occurrences=wanted(track))
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "size cap" in (item.reason or "")
+    assert not marker.exists()
 
 
 def test_missing_7z_tool_is_unsupported_archive(tmp_path, monkeypatch):
