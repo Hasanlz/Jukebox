@@ -741,6 +741,104 @@ def test_single_image_flac_with_a_cue_is_split_and_mapped(tmp_path):
     assert audio["title"] == ["Song Two"]
 
 
+def _write_sine_flac(path: Path, *, duration: int = 6) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"sine=frequency=440:duration={duration}",
+            "-c:a", "flac", "-ar", "44100", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+_CUE_BODY = (
+    'PERFORMER "Artist"\n'
+    'TITLE "Album"\n'
+    "{file_line}"
+    '  TRACK 01 AUDIO\n'
+    '    TITLE "Song One"\n'
+    '    PERFORMER "Artist"\n'
+    '    INDEX 01 00:00:00\n'
+    '  TRACK 02 AUDIO\n'
+    '    TITLE "Song Two"\n'
+    '    PERFORMER "Artist"\n'
+    '    INDEX 01 00:02:00\n'
+)
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None, reason="ffmpeg is needed to split a cue image"
+)
+def test_cue_file_path_outside_the_torrent_is_rejected(tmp_path):
+    source = tmp_path / "release"
+    source.mkdir()
+    secret = _write_sine_flac(tmp_path / "secret.flac")
+    (source / "Album.cue").write_text(
+        _CUE_BODY.format(file_line='FILE "../secret.flac" WAVE\n'),
+        encoding="utf-8",
+    )
+    wanted_track = make_track(1, title="Song One", album="Album", track_total=2)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(wanted_track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "escapes" in (item.reason or "")
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None, reason="ffmpeg is needed to split a cue image"
+)
+def test_cue_file_absolute_path_is_rejected(tmp_path):
+    source = tmp_path / "release"
+    source.mkdir()
+    secret = _write_sine_flac(tmp_path / "secret.flac")
+    (source / "Album.cue").write_text(
+        _CUE_BODY.format(file_line=f'FILE "{secret}" WAVE\n'),
+        encoding="utf-8",
+    )
+    wanted_track = make_track(1, title="Song One", album="Album", track_total=2)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(wanted_track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "absolute" in (item.reason or "")
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None, reason="ffmpeg is needed to split a cue image"
+)
+def test_cue_fallback_symlink_image_is_rejected(tmp_path):
+    source = tmp_path / "release"
+    source.mkdir()
+    secret = _write_sine_flac(tmp_path / "secret.flac")
+    (source / "Album.flac").symlink_to(secret)
+    (source / "Album.cue").write_text(
+        _CUE_BODY.format(file_line='FILE "missing.flac" WAVE\n'),
+        encoding="utf-8",
+    )
+    wanted_track = make_track(1, title="Song One", album="Album", track_total=2)
+
+    report = make_importer(tmp_path).import_completed(
+        source, occurrences=wanted(wanted_track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.FAILED
+    assert "symlink" in (item.reason or "")
+    assert not list((tmp_path / "library").rglob("*.flac"))
+
+
 # ---------------------------------------------------------------------------
 # Album packs, extras and scene junk
 # ---------------------------------------------------------------------------

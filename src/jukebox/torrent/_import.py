@@ -1063,7 +1063,24 @@ _CUE_INDEX = re.compile(r"^INDEX\s+01\s+(\d+):(\d+):(\d+)", re.IGNORECASE)
 _CUE_FILE = re.compile(r'^FILE\s+"?(.*?)"?\s+\w+', re.IGNORECASE)
 
 
-def _cue_image(cue: Path) -> Path | None:
+def _checked_cue_image(
+    cue: Path, candidate: Path, root: Path, displayed: str
+) -> Path:
+    current = candidate
+    while True:
+        if current.is_symlink():
+            raise _ArchiveError(f"cue FILE target is a symlink: {displayed!r}")
+        if current == cue.parent or current.parent == current:
+            break
+        current = current.parent
+    resolved_root = root.resolve()
+    resolved = candidate.resolve(strict=False)
+    if resolved != resolved_root and resolved_root not in resolved.parents:
+        raise _ArchiveError(f"cue FILE target escapes its root: {displayed!r}")
+    return candidate
+
+
+def _cue_image(cue: Path, root: Path) -> Path | None:
     """The audio image a cue sheet describes, if it sits beside the cue."""
 
     try:
@@ -1074,11 +1091,22 @@ def _cue_image(cue: Path) -> Path | None:
         match = _CUE_FILE.match(line.strip())
         if match is not None:
             name = match.group(1).strip()
-            candidate = cue.parent / name
+            try:
+                relative = _member_path(name, 0)
+            except _ArchiveError as error:
+                raise _ArchiveError(f"cue FILE target {name!r}: {error}") from error
+            if relative is None:
+                raise _ArchiveError("cue FILE target has an empty path")
+            candidate = _checked_cue_image(
+                cue, cue.parent / relative, root, name
+            )
             if candidate.exists():
                 return candidate
     images = sorted(cue.parent.glob("*.flac"))
-    return images[0] if len(images) == 1 else None
+    validated = [
+        _checked_cue_image(cue, image, root, image.name) for image in images
+    ]
+    return validated[0] if len(validated) == 1 else None
 
 
 def _cue_tracks(text: str) -> list[tuple[int, str, str, float]]:
@@ -1209,7 +1237,9 @@ class _Discovery:
         self._scan(content_path, content_path)
         return self.files
 
-    def _split_cues(self, content_path: Path) -> None:
+    def _split_cues(
+        self, content_path: Path, *, origin: Path | None = None
+    ) -> None:
         """Turn a cue + single-image FLAC into track files.
 
         A pack that is one large FLAC plus a cue cannot be mapped to a wanted
@@ -1221,6 +1251,9 @@ class _Discovery:
 
         if _which("ffmpeg") is None:
             return
+        allowed_root = (
+            content_path if content_path.is_dir() else content_path.parent
+        )
         if content_path.is_file():
             cues = [content_path] if content_path.suffix.lower() == ".cue" else []
         else:
@@ -1237,7 +1270,12 @@ class _Discovery:
             if cue.is_symlink():
                 self.errors.append(f"unsafe symlink: {cue}")
                 continue
-            image = _cue_image(cue)
+            try:
+                image = _cue_image(cue, allowed_root)
+            except _ArchiveError as error:
+                self.errors.append(f"unsafe cue: {cue.name}: {error}")
+                self.cue_files.append(cue)
+                continue
             if image is None or not image.exists():
                 self.cue_files.append(cue)
                 continue
@@ -1254,7 +1292,7 @@ class _Discovery:
             self._consumed_images.add(image.resolve())
             self._split_cues_done.add(cue.resolve())
             for path in split:
-                self.files.append((path, path))
+                self.files.append((path, origin or path))
 
     def _listed_targets(self, root: Path, files: Sequence[Any]) -> list[Path]:
         targets: list[Path] = []
