@@ -482,6 +482,65 @@ def test_ticket12_style_importer_signature_is_supported():
     assert options == {}
 
 
+def test_importer_internal_typeerror_is_reported_without_reinvoking():
+    occurrences = album_occurrences(count=1)
+    queue = make_queue(occurrences)
+    release = album_release(tracks=1)
+
+    class BrokenImporter:
+        def __init__(self):
+            self.calls = 0
+
+        def import_torrent(
+            self, complete, occurrences, *, quality, allow_better=False
+        ):
+            self.calls += 1
+            raise TypeError("broken inside importer")
+
+    importer = BrokenImporter()
+
+    report = runner(
+        indexer=FakeIndexer(default=[release]),
+        client=FakeClient(),
+        importer=importer,
+        queue=queue,
+        quality=Quality.CD,
+    ).run()
+
+    assert importer.calls == 1
+    row = queue.occurrence(occurrences[0].key)
+    assert row.status is State.FAILED
+    assert "broken inside importer" in (row.reason or "")
+    assert "positional arguments" not in (row.reason or "")
+    assert report.failed_count == 1
+
+
+def test_positional_path_importer_signature_is_still_supported():
+    occurrences = album_occurrences(count=1)
+    queue = make_queue(occurrences)
+    release = album_release(tracks=1)
+    calls = []
+
+    class LegacyImporter:
+        def import_torrent(self, first, second, third):
+            calls.append((first, second, third))
+            return import_all(third)
+
+    report = runner(
+        indexer=FakeIndexer(default=[release]),
+        client=FakeClient(),
+        importer=LegacyImporter(),
+        queue=queue,
+        quality=Quality.CD,
+    ).run()
+
+    assert report.complete_count == 1
+    content_path, files, wanted = calls[0]
+    assert str(content_path) == "/downloads/content"
+    assert files == ()
+    assert list(wanted) == list(occurrences)
+
+
 def test_a_failed_release_is_retried_from_the_torrent_cache():
     occurrences = album_occurrences(count=2)
     queue = make_queue(occurrences)

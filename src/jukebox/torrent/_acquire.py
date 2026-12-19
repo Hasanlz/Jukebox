@@ -1310,9 +1310,10 @@ class AcquisitionRunner:
             raise TypeError("importer must expose import_torrent()")
 
         try:
-            parameters = inspect.signature(function).parameters
+            signature: inspect.Signature | None = inspect.signature(function)
         except (TypeError, ValueError):
-            parameters = {}
+            signature = None
+        parameters = {} if signature is None else signature.parameters
 
         names = set(parameters)
         if names and "complete" not in names and "torrent" not in names and (
@@ -1329,17 +1330,33 @@ class AcquisitionRunner:
 
         kwargs = {"quality": self.quality, "allow_better": self.allow_better}
         supported = self._supported_kwargs(function, kwargs)
-        try:
+
+        if signature is None:
             return function(complete, occurrences, **supported)
+
+        try:
+            signature.bind(complete, occurrences, **supported)
         except TypeError:
-            # Be forgiving at the boundary: some test/future importers take
-            # the content path and file list positionally.
+            # Not the (complete, occurrences) shape: some importers take the
+            # content path and file list positionally.  Decide from the
+            # signature before calling; never catch TypeError from the
+            # importer body, or it would run twice and mask its real error.
+            try:
+                signature.bind(
+                    complete.content_path,
+                    complete.files,
+                    occurrences,
+                    **supported,
+                )
+            except TypeError:
+                return function(complete, occurrences, **supported)
             return function(
                 complete.content_path,
                 complete.files,
                 occurrences,
                 **supported,
             )
+        return function(complete, occurrences, **supported)
 
     def _importer_kwargs(
         self,
