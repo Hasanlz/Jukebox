@@ -655,6 +655,41 @@ def test_failed_resumed_torrent_is_removed_and_replaced():
     assert queue.occurrence(occurrence.key).status is State.COMPLETE
 
 
+def test_prioritize_files_keeps_same_titled_tracks_on_different_numbers():
+    # Two tracks called "Intro" on tracks 1 and 2 are distinct wanted tracks;
+    # deduplicating by (title, artist) marked the second file priority 0.
+    occurrences = [
+        WantedOccurrence.direct(track("t1", title="Intro", number=1)),
+        WantedOccurrence.direct(track("t2", title="Intro", number=2)),
+    ]
+    queue = make_queue(occurrences)
+    files = [Path("01 - Intro.flac"), Path("02 - Intro.flac")]
+
+    class FileClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.priorities = None
+
+        def files(self, info_hash):
+            return files
+
+        def set_file_priorities(self, info_hash, priorities):
+            self.priorities = priorities
+
+    client = FileClient()
+    instance = runner(
+        indexer=FakeIndexer(),
+        client=client,
+        importer=FakeImporter(),
+        queue=queue,
+        quality=Quality.CD,
+    )
+
+    instance._prioritize_files("abc123", occurrences)
+
+    assert client.priorities == {0: 1, 1: 1}
+
+
 def test_limit_downloads_only_the_budget_and_leaves_the_rest_pending():
     occurrences = [
         WantedOccurrence.direct(track(f"t{index}", title=f"Song {index}", album=f"Album {index}"))

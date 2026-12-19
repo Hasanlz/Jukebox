@@ -1064,15 +1064,11 @@ class AcquisitionRunner:
 
         from jukebox.torrent._import import pack_files_for_tracks
 
-        tracks: list[Any] = []
-        seen: set[tuple[str, str]] = set()
-        for occurrence in occurrences:
-            track = occurrence.track
-            key = (track.title, track.artist)
-            if key in seen:
-                continue
-            seen.add(key)
-            tracks.append(track)
+        # pack_files_for_tracks() already returns a set of file indexes, so
+        # repeated occurrences are harmless.  Deduplicating by (title,
+        # artist) collapsed distinct tracks (two "Intro" tracks, live/studio
+        # variants) and left the second file marked priority 0.
+        tracks = [occurrence.track for occurrence in occurrences]
         chosen = pack_files_for_tracks([str(item.name) for item in files], tracks)
         if not chosen:
             return
