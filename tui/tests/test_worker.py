@@ -188,13 +188,19 @@ def test_run_controls_hold_pauses_and_release_resumes():
     controls.set_active(Acquisition(id="acq", key="k", kind="track", title="t", artist="a"))
     controls.set_torrent("a" * 40)
 
+    # UI calls only change desired state; the worker applies it while polling.
     controls.hold("track:deezer:1", "acq")
-    assert client.pauses == ["a" * 40]
+    assert client.pauses == []
     assert controls.is_held_acquisition("acq")
+    assert controls.should_pause("a" * 40)
+    controls.sync_torrent("a" * 40)
+    assert client.pauses == ["a" * 40]
 
     controls.release("track:deezer:1")
-    assert client.resumes == ["a" * 40]
+    assert client.resumes == []
     assert not controls.is_held_acquisition("acq")
+    controls.sync_torrent("a" * 40)
+    assert client.resumes == ["a" * 40]
 
 
 def test_global_pause_pauses_and_resumes_the_active_torrent():
@@ -205,9 +211,13 @@ def test_global_pause_pauses_and_resumes_the_active_torrent():
     controls.set_torrent("a" * 40)
 
     controls.pause_all()
-    assert client.pauses == ["a" * 40]
+    assert client.pauses == []
     assert controls.is_paused()
+    controls.sync_torrent("a" * 40)
+    assert client.pauses == ["a" * 40]
     controls.resume_all()
+    assert client.resumes == []
+    controls.sync_torrent("a" * 40)
     assert client.resumes == ["a" * 40]
     assert not controls.is_paused()
 

@@ -140,7 +140,9 @@ class RunControls:
     def stop(self) -> None:
         with self._lock:
             self._stop.set()
-            self._resume_all_locked()
+            # Stop must not resume torrents the user paused or held.  Clear
+            # local tracking only; the client is owned by the worker thread.
+            self._paused_hashes.clear()
         self._wake_import()
 
     def stopped(self) -> bool:
@@ -154,14 +156,9 @@ class RunControls:
 
     def pause_all(self) -> None:
         self._paused.set()
-        with self._lock:
-            self._cancel_import_locked()
-            self._sync_active_locked()
 
     def resume_all(self) -> None:
         self._paused.clear()
-        with self._lock:
-            self._sync_active_locked()
 
     def is_paused(self) -> bool:
         return self._paused.is_set()
@@ -171,14 +168,10 @@ class RunControls:
     def hold(self, occurrence_key: str, acquisition_id: str | None = None) -> None:
         with self._lock:
             self._held[occurrence_key] = acquisition_id
-            if acquisition_id is not None and acquisition_id == self._active_acquisition:
-                self._cancel_import_locked()
-                self._sync_active_locked()
 
     def release(self, occurrence_key: str) -> None:
         with self._lock:
             self._held.pop(occurrence_key, None)
-            self._sync_active_locked()
 
     def held(self) -> set[str]:
         with self._lock:
@@ -207,42 +200,64 @@ class RunControls:
         acquisition: Acquisition | None,
         release: Release | None = None,
     ) -> None:
+        resume_hash: str | None = None
         with self._lock:
             if self._active_hash and acquisition is not None:
                 if acquisition.id != self._active_acquisition:
-                    if not self._should_pause_locked(self._active_hash):
-                        self._resume_hash_locked(self._active_hash)
+                    if (
+                        self._active_hash in self._paused_hashes
+                        and not self._should_pause_locked(self._active_hash)
+                    ):
+                        resume_hash = self._active_hash
                     self._active_hash = None
             self._active_acquisition = (
                 None if acquisition is None else acquisition.id
             )
             if release is not None:
                 self._active_release = release
+        if resume_hash is not None:
+            self._resume_hash_if_needed(resume_hash)
 
     def set_torrent(self, info_hash: str | None) -> None:
+        resume_hash: str | None = None
         with self._lock:
             if self._active_hash and self._active_hash != info_hash:
-                if not self._should_pause_locked(self._active_hash):
-                    self._resume_hash_locked(self._active_hash)
+                if (
+                    self._active_hash in self._paused_hashes
+                    and not self._should_pause_locked(self._active_hash)
+                ):
+                    resume_hash = self._active_hash
             self._active_hash = info_hash
+        if resume_hash is not None:
+            self._resume_hash_if_needed(resume_hash)
 
     def release_active(self) -> None:
+        resume_hash: str | None = None
         with self._lock:
-            if self._active_hash and not self._should_pause_locked(
+            if (
                 self._active_hash
+                and self._active_hash in self._paused_hashes
+                and not self._should_pause_locked(self._active_hash)
             ):
-                self._resume_hash_locked(self._active_hash)
+                resume_hash = self._active_hash
             self._active_hash = None
             self._active_acquisition = None
             self._active_release = None
+        if resume_hash is not None:
+            self._resume_hash_if_needed(resume_hash)
 
     def sync_torrent(self, info_hash: str) -> None:
-        """Pause or resume ``info_hash`` to match the current controls."""
+        """Pause or resume ``info_hash`` to match the current controls.
+
+        Called from the worker thread while it polls a torrent.  Client calls
+        happen outside the state lock so UI actions can never block on HTTP.
+        """
         with self._lock:
-            if self._should_pause_locked(info_hash):
-                self._pause_hash_locked(info_hash)
-            else:
-                self._resume_hash_locked(info_hash)
+            want_pause = self._should_pause_locked(info_hash)
+        if want_pause:
+            self._pause_hash_if_needed(info_hash)
+        else:
+            self._resume_hash_if_needed(info_hash)
 
     def should_pause(self, info_hash: str | None = None) -> bool:
         with self._lock:
@@ -268,37 +283,38 @@ class RunControls:
             return True
         return False
 
-    def _sync_active_locked(self) -> None:
-        if self._active_hash is None:
-            return
-        if self._should_pause_locked(self._active_hash):
-            self._pause_hash_locked(self._active_hash)
-        else:
-            self._resume_hash_locked(self._active_hash)
-
-    def _pause_hash_locked(self, info_hash: str) -> None:
-        client = self._client
-        if client is None or info_hash in self._paused_hashes:
-            return
-        self._paused_hashes.add(info_hash)
+    def _pause_hash_if_needed(self, info_hash: str) -> None:
+        with self._lock:
+            if not self._should_pause_locked(info_hash):
+                return
+            if info_hash in self._paused_hashes:
+                return
+            client = self._client
+            if client is None:
+                return
+            # Remember the intent before releasing the lock so the next poll
+            # does not send a duplicate pause, but never hold the lock across
+            # blocking client I/O.
+            self._paused_hashes.add(info_hash)
         try:
             client.pause(info_hash)
         except Exception:  # noqa: BLE001 - pause is advisory
             log.warning("could not pause torrent %s", info_hash)
 
-    def _resume_hash_locked(self, info_hash: str) -> None:
-        client = self._client
-        if client is None or info_hash not in self._paused_hashes:
+    def _resume_hash_if_needed(self, info_hash: str) -> None:
+        with self._lock:
+            if info_hash not in self._paused_hashes:
+                return
+            if self._should_pause_locked(info_hash):
+                return
+            client = self._client
+            self._paused_hashes.discard(info_hash)
+        if client is None:
             return
-        self._paused_hashes.discard(info_hash)
         try:
             client.resume(info_hash)
         except Exception:  # noqa: BLE001 - resume is advisory
             log.warning("could not resume torrent %s", info_hash)
-
-    def _resume_all_locked(self) -> None:
-        for info_hash in tuple(self._paused_hashes):
-            self._resume_hash_locked(info_hash)
 
     def _cancel_import_locked(self) -> None:
         # The importer's cancel callback observes the same state; no event is
