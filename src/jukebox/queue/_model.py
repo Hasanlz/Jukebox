@@ -56,9 +56,17 @@ def direct_key(platform: str, native_id: str) -> str:
 
 
 def album_key(
-    platform: str, album_id: str, disc: int | None, track_number: int | None
+    platform: str,
+    album_id: str,
+    disc: int | None,
+    track_number: int | None,
+    *,
+    disambiguator: str | None = None,
 ) -> str:
-    return f"album:{platform}:{album_id}:{disc or 1}:{track_number}"
+    key = f"album:{platform}:{album_id}:{disc or 1}:{track_number}"
+    if disambiguator:
+        key = f"{key}:{disambiguator}"
+    return key
 
 
 def playlist_key(
@@ -191,11 +199,26 @@ class WantedOccurrence:
         album_native_id: str,
         album_title: str | None = None,
         source_url: str | None = None,
+        disambiguator: str | None = None,
     ) -> "WantedOccurrence":
         platform = track.platform or "qobuz"
         disc = track.disc_number or 1
         number = track.track_number
-        key = album_key(platform, album_native_id, disc, number)
+        if disambiguator is None and (
+            number is None or track.disc_number is None
+        ):
+            # Missing numbering cannot identify a position on its own.
+            # Include the track's native identity so distinct tracks with no
+            # number (or a missing disc on a multi-disc release) stay
+            # distinct while normally numbered keys keep their old form.
+            disambiguator = track.native_id or track.id
+        key = album_key(
+            platform,
+            album_native_id,
+            disc,
+            number,
+            disambiguator=disambiguator,
+        )
         group = grouping_key(track)
         return cls(
             key=key,

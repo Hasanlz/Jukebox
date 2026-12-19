@@ -196,6 +196,53 @@ def _track_to_dict(track: Track) -> dict[str, Any]:
     return asdict(track)
 
 
+def _disambiguate_collisions(
+    occurrences: Iterable[WantedOccurrence],
+) -> list[WantedOccurrence]:
+    """Keep distinct tracks that share a legacy occurrence key.
+
+    Missing or duplicate numbering can still hand two different recordings
+    the same album key when a caller constructs occurrences directly.  Group
+    the batch first and append each track's native id only for those colliding
+    keys, so unique keys keep their existing stable form and re-runs resolve
+    to the same disambiguated keys.
+    """
+
+    items = [occurrence.grouped() for occurrence in occurrences]
+    by_key: dict[str, list[tuple[int, WantedOccurrence]]] = {}
+    for index, occurrence in enumerate(items):
+        by_key.setdefault(occurrence.key, []).append((index, occurrence))
+    for key, entries in by_key.items():
+        if len(entries) < 2:
+            continue
+        identities = {
+            (
+                occurrence.track.native_id or occurrence.track.id,
+                occurrence.track.title,
+                occurrence.track.track_number,
+                occurrence.track.disc_number,
+            )
+            for _, occurrence in entries
+        }
+        if len(identities) < 2:
+            continue
+        used: set[str] = set()
+        for index, occurrence in entries:
+            token = (
+                occurrence.track.native_id
+                or occurrence.track.id
+                or str(index)
+            )
+            candidate = f"{key}:{token}"
+            suffix = 2
+            while candidate in used:
+                candidate = f"{key}:{token}:{suffix}"
+                suffix += 1
+            used.add(candidate)
+            items[index] = replace(occurrence, key=candidate)
+    return items
+
+
 @_synchronized_public_methods
 class InMemoryQueue(Queue):
     def __init__(self) -> None:
@@ -258,8 +305,7 @@ class InMemoryQueue(Queue):
     ) -> OccurrenceReport:
         added: list[WantedOccurrence] = []
         skipped: list[WantedOccurrence] = []
-        for occurrence in occurrences:
-            occurrence = occurrence.grouped()
+        for occurrence in _disambiguate_collisions(occurrences):
             self._ensure_acquisition(occurrence)
             existing = self._occurrences.get(occurrence.key)
             if existing is not None and existing.status in _ACTIVE_OR_DONE:
@@ -647,8 +693,7 @@ class SqliteQueue(Queue):
         added: list[WantedOccurrence] = []
         skipped: list[WantedOccurrence] = []
         with self._db:
-            for occurrence in occurrences:
-                occurrence = occurrence.grouped()
+            for occurrence in _disambiguate_collisions(occurrences):
                 self._insert_acquisition(Acquisition.for_occurrence(occurrence))
                 existing = self._occurrence(occurrence.key)
                 if existing is not None and existing.status in _ACTIVE_OR_DONE:

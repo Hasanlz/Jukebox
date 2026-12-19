@@ -424,3 +424,60 @@ def test_set_occurrence_track_recomputes_grouping_and_creates_acquisition(
     assert acquisition.kind == "album"
     if hasattr(queue, "close"):
         queue.close()
+
+
+def test_album_tracks_with_missing_numbers_and_discs_have_distinct_keys():
+    first = WantedOccurrence.album_track(
+        track("1", title="Intro", album="Alb", track_number=None, disc_number=None),
+        album_native_id="alb1",
+    )
+    second = WantedOccurrence.album_track(
+        track("2", title="Outro", album="Alb", track_number=None, disc_number=None),
+        album_native_id="alb1",
+    )
+    assert first.key != second.key
+
+
+def test_add_occurrences_disambiguates_colliding_distinct_tracks(queue):
+    # Directly constructed occurrences can still share a legacy key when
+    # duplicate numbering is present; both distinct tracks must be stored.
+    first = WantedOccurrence.album_track(
+        track("1", title="Intro", album="Alb", track_number=1, disc_number=1),
+        album_native_id="alb1",
+    )
+    second = WantedOccurrence.album_track(
+        track("2", title="Outro", album="Alb", track_number=1, disc_number=1),
+        album_native_id="alb1",
+    )
+    assert first.key == second.key
+
+    report = queue.add_occurrences([first, second])
+
+    assert len(report.added) == 2
+    assert len({row.key for row in report.added}) == 2
+    assert len(queue.occurrences()) == 2
+
+
+def test_album_occurrences_for_duplicate_and_missing_disc_numbers_are_distinct():
+    from jukebox.intake import IntakeItem, occurrences_for
+    from jukebox.domain import Album
+
+    album = Album(id="a1", title="Album", artist="Artist", native_id="a1")
+    tracks = [
+        track("t1", title="One", album="Album", track_number=1, disc_number=1),
+        track("t2", title="One Again", album="Album", track_number=1, disc_number=1),
+        track("t3", title="Two", album="Album", track_number=2, disc_number=1),
+    ]
+    item = IntakeItem(
+        url="https://example.test/album/a1",
+        platform="qobuz",
+        kind="album",
+        native_id="a1",
+        metadata=album,
+        tracks=tracks,
+    )
+
+    occurrences = occurrences_for(item)
+
+    assert len({occurrence.key for occurrence in occurrences}) == 3
+    assert all(occurrence.acquisition_id for occurrence in occurrences)
