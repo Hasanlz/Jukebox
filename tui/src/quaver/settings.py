@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -145,14 +146,59 @@ def load(path: Path | None = None) -> Settings:
     return settings
 
 
+def _atomic_write_private(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically without exposing its secrets.
+
+    The sibling temp file is created with mode 0600 before any bytes are
+    written, synced, and then replaced into place so a crash or full disk
+    leaves the previous settings intact instead of a truncated file.
+    """
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(parent)
+    )
+    tmp = Path(tmp_name)
+    try:
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    if os.name != "nt":
+        try:
+            dir_fd = os.open(parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
+
+
 def save(settings: Settings, path: Path | None = None) -> None:
     path = path or _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(settings), indent=2))
-    try:
-        path.chmod(0o600)
-    except OSError:
-        pass
+    _atomic_write_private(path, json.dumps(asdict(settings), indent=2))
 
 
 def indexer_categories(settings: Settings) -> tuple[str, ...]:
