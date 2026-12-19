@@ -586,7 +586,7 @@ class AcquisitionRunner:
         #    waited on and imported; it is never re-added.
         resumed = self._resume_record(acquisition)
         if resumed is not None:
-            resumed_release = self._selected_release(acquisition)
+            resumed_release = self._selected_release(acquisition, resumed)
             with self._release_lock(resumed.info_hash):
                 resumed_outcome = self._process_resumed(
                     item, acquisition, resumed, resumed_release, remaining
@@ -942,7 +942,11 @@ class AcquisitionRunner:
                 if info_hash:
                     info_hash = normalize_info_hash(info_hash) or info_hash
                 # Persist hash and state *before* waiting so a crash can
-                # reattach instead of adding the same torrent twice.
+                # reattach instead of adding the same torrent twice.  Also
+                # persist the selected release now: a crash after add() must
+                # still know which release failed when the resumed torrent is
+                # rejected, otherwise the dead release can be re-added.
+                self.queue.select_release(acquisition.id, release)
                 self._persist_torrent(
                     acquisition,
                     info_hash or acquisition.id,
@@ -1640,14 +1644,32 @@ class AcquisitionRunner:
         except OSError:
             return None
 
-    def _selected_release(self, acquisition: Acquisition) -> Release | None:
+    def _selected_release(
+        self, acquisition: Acquisition, record: TorrentRecord | None = None
+    ) -> Release | None:
+        candidates = self.queue.candidates(acquisition.id)
+        if record is not None:
+            record_hash = normalize_info_hash(record.info_hash) or record.info_hash
+            for candidate in candidates:
+                candidate_hash = self._release_hash(candidate.release)
+                if candidate_hash is not None and candidate_hash == record_hash:
+                    return candidate.release
         selected = acquisition.selected
         if selected is not None:
             return selected
-        for candidate in self.queue.candidates(acquisition.id):
+        for candidate in candidates:
             if candidate.selected:
                 return candidate.release
         return None
+
+    @staticmethod
+    def _release_hash(release: Release) -> str | None:
+        raw = release.info_hash
+        if not raw and release.magnet_url:
+            raw = info_hash_from_magnet(release.magnet_url)
+        if not raw:
+            return None
+        return normalize_info_hash(raw) or raw
 
     def _cleanup(self, info_hash: str | None) -> None:
         if not info_hash:

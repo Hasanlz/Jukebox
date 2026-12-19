@@ -14,7 +14,7 @@ import pytest
 
 from jukebox.domain import Quality, Release, Track
 from jukebox.queue import InMemoryQueue
-from jukebox.queue._model import State, TorrentRecord, WantedOccurrence
+from jukebox.queue._model import State, WantedOccurrence
 from jukebox.torrent import (
     AcquisitionRunner,
     ImportedTrack,
@@ -196,6 +196,39 @@ class FakeClient:
     def remove(self, info_hash, *, delete_files=False):
         self.removed.append((info_hash, delete_files))
         self.statuses.pop(info_hash, None)
+
+
+class CrashAfterAdd(BaseException):
+    """Simulate a process crash immediately after the torrent is added."""
+
+
+class CrashingClient(FakeClient):
+    def wait(self, info_hash):
+        raise CrashAfterAdd("simulated crash after add")
+
+
+class ReleaseAwareClient(FakeClient):
+    """Fail waits for one dead hash and complete every other release."""
+
+    def __init__(self, bad_hash):
+        super().__init__()
+        self.bad_hash = bad_hash
+
+    def wait(self, info_hash):
+        self.waits += 1
+        if info_hash == self.bad_hash:
+            return TorrentFailure(
+                info_hash=info_hash,
+                reason=TorrentFailureReason.STALLED,
+                message="torrent made no progress for 300 seconds",
+            )
+        self.statuses[info_hash] = FakeStatus(1.0, "complete")
+        return TorrentComplete(
+            info_hash=info_hash,
+            content_path=Path("/downloads/content"),
+            save_path=Path("/downloads"),
+            name=self.names.get(info_hash, "Album"),
+        )
 
 
 class FakeImporter:
@@ -675,16 +708,19 @@ def test_resume_reattaches_by_hash_instead_of_searching_or_adding():
     )
     queue = make_queue([occurrence])
     release = album_release(tracks=1)
-    queue.select_release(occurrence.acquisition_id, release)
-    queue.record_torrent(
-        TorrentRecord(
-            info_hash=release.info_hash,
-            acquisition_id=occurrence.acquisition_id,
-            save_path="/downloads/existing",
-            state="downloading",
-            progress=0.4,
-        )
-    )
+    # Produce the crash state through the production path: the runner adds
+    # the torrent, persists its hash and selection, then dies in wait().
+    with pytest.raises(CrashAfterAdd):
+        runner(
+            indexer=FakeIndexer(default=[release]),
+            client=CrashingClient(),
+            importer=FakeImporter(),
+            queue=queue,
+            quality=Quality.CD,
+        ).run()
+    assert queue.acquisition(occurrence.acquisition_id).selected == release
+    assert queue.torrent(release.info_hash) is not None
+
     client = FakeClient()
     client.attach(release.info_hash, progress=0.4)
     importer = FakeImporter([import_all([occurrence])])
@@ -708,9 +744,10 @@ def test_resume_reattaches_by_hash_instead_of_searching_or_adding():
 def test_failed_resumed_torrent_is_removed_and_replaced():
     """A dead persisted hash must not be reattached forever.
 
-    The first cycle reattaches to a stalled torrent; after it gives up, the
-    torrent has to be discarded so the same run (and the next cycle) can pick
-    another release instead of paying the stall timeout again.
+    The first cycle crashes after add so selection and the persisted torrent
+    come from production code; the resumed run rejects the stalled hash,
+    records the failure against the release and skips it even though the
+    indexer still returns it ahead of the fresh release.
     """
 
     occurrence = WantedOccurrence.album_track(
@@ -721,36 +758,41 @@ def test_failed_resumed_torrent_is_removed_and_replaced():
     queue = make_queue([occurrence])
     stale = album_release(tracks=1, seed="stale")
     fresh = album_release(tracks=1, seed="fresh")
-    queue.select_release(occurrence.acquisition_id, stale)
-    queue.record_torrent(
-        TorrentRecord(
-            info_hash=stale.info_hash,
-            acquisition_id=occurrence.acquisition_id,
-            save_path="/downloads/existing",
-            state="downloading",
-            progress=0.3,
-        )
-    )
-    stalled = TorrentFailure(
-        info_hash=stale.info_hash,
-        reason=TorrentFailureReason.STALLED,
-        message="torrent made no progress for 300 seconds",
-    )
-    client = FakeClient(wait_results=[stalled, stalled])
+    with pytest.raises(CrashAfterAdd):
+        runner(
+            indexer=FakeIndexer(default=[stale, fresh]),
+            selector=FakeSelector(stale, fresh),
+            client=CrashingClient(),
+            importer=FakeImporter(),
+            queue=queue,
+            quality=Quality.CD,
+        ).run()
+
+    client = ReleaseAwareClient(stale.info_hash)
     client.attach(stale.info_hash, progress=0.3)
     importer = FakeImporter([import_all([occurrence])])
 
     report = runner(
-        indexer=FakeIndexer(default=[fresh]),
+        indexer=FakeIndexer(default=[stale, fresh]),
+        selector=FakeSelector(stale, fresh),
         client=client,
         importer=importer,
         queue=queue,
         quality=Quality.CD,
+        max_attempts=2,
     ).run()
 
     assert (stale.info_hash, True) in client.removed
+    assert [source.info_hash for source, _ in client.added] == [fresh.info_hash]
     assert report.complete_count == 1
     assert queue.occurrence(occurrence.key).status is State.COMPLETE
+    stale_candidate = next(
+        candidate
+        for candidate in queue.candidates(occurrence.acquisition_id)
+        if candidate.release.info_hash == stale.info_hash
+    )
+    assert stale_candidate.reason and not stale_candidate.selected
+    assert stale_candidate.attempts >= 2
 
 
 def test_prioritize_files_keeps_same_titled_tracks_on_different_numbers():
