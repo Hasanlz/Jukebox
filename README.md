@@ -120,8 +120,9 @@ jukebox https://open.spotify.com/playlist/6Nq4BLzd6vTMIye1kkUhBN --dir ~/Music
 # A single track
 jukebox https://open.qobuz.com/track/25273041 --dir ~/Music
 
-# Preview what would be selected; no torrent is added and no file is written
-jukebox https://tidal.com/album/180042924 --dry-run
+# Preview what would be selected; no torrent is added and no file is written.
+# Tidal album ids change over time; replace <current-album-id> with one from Tidal.
+jukebox "https://tidal.com/album/<current-album-id>" --dry-run
 
 # Diagnose the qBittorrent settings that cap download speed
 jukebox --doctor
