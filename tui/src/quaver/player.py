@@ -251,6 +251,7 @@ class FfplayPlayer:
         self._paused_elapsed: float = 0.0
         self._paused_since: float | None = None
         self._ffprobe: str | None = None
+        self._generation = 0
 
     def play(self, source: str | Path, label: str) -> None:
         self.stop()
@@ -265,15 +266,16 @@ class FfplayPlayer:
         except OSError:
             self._proc = None
             return
+        generation = self._generation
         self.state = PlayerState(
             loaded=True, paused=False, label=label, backend="ffplay"
         )
         self._started_at = time.monotonic()
         self._paused_elapsed = 0.0
         self._paused_since = None
-        self._probe_duration_async(str(source))
+        self._probe_duration_async(str(source), generation)
 
-    def _probe_duration_async(self, source: str) -> None:
+    def _probe_duration_async(self, source: str, generation: int) -> None:
         def worker() -> None:
             probe = self._find_ffprobe()
             if not probe:
@@ -294,7 +296,12 @@ class FfplayPlayer:
                 seconds = float(result.stdout.strip())
             except (OSError, ValueError, subprocess.SubprocessError):
                 return
-            if seconds > 0 and self.state.loaded and self.state.duration is None:
+            if (
+                seconds > 0
+                and self._generation == generation
+                and self.state.loaded
+                and self.state.duration is None
+            ):
                 self.state.duration = seconds
 
         threading.Thread(target=worker, daemon=True, name="quaver-ffprobe").start()
@@ -314,10 +321,25 @@ class FfplayPlayer:
         return found or None
 
     def toggle(self) -> bool | None:
-        if self._proc is None or self._proc.poll() is not None or WINDOWS:
+        proc = self._proc
+        if proc is None or WINDOWS:
+            return None
+        if proc.poll() is not None:
+            self._proc = None
+            self.state = PlayerState(backend="ffplay")
+            return None
+        try:
+            pgid = os.getpgid(proc.pid)
+            if self.state.paused:
+                os.killpg(pgid, signal.SIGCONT)
+            else:
+                os.killpg(pgid, signal.SIGSTOP)
+        except (ProcessLookupError, OSError):
+            # ffplay can exit between poll() and the signal; re-poll to clear
+            # the dead handle instead of raising from a key binding.
+            self.poll()
             return None
         if self.state.paused:
-            os.killpg(os.getpgid(self._proc.pid), signal.SIGCONT)
             if self._paused_since is not None:
                 self._paused_elapsed += max(
                     0.0, time.monotonic() - self._paused_since
@@ -325,21 +347,40 @@ class FfplayPlayer:
             self._paused_since = None
             self.state.paused = False
         else:
-            os.killpg(os.getpgid(self._proc.pid), signal.SIGSTOP)
             self._paused_since = time.monotonic()
             self.state.paused = True
         return self.state.paused
 
     def stop(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            try:
-                if not WINDOWS:
-                    os.killpg(os.getpgid(self._proc.pid), signal.SIGCONT)
-                self._proc.terminate()
-                self._proc.wait(timeout=2)
-            except (subprocess.TimeoutExpired, OSError, ProcessLookupError):
-                pass
+        self._generation += 1
+        proc = self._proc
         self._proc = None
+        if proc is not None and proc.poll() is None:
+            if not WINDOWS:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGCONT)
+                except (OSError, ProcessLookupError):
+                    pass
+            try:
+                proc.terminate()
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+            except OSError:
+                pass
         self.state = PlayerState(backend="ffplay")
 
     def volume(self, delta: int) -> None:
