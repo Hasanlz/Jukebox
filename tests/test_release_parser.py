@@ -1348,3 +1348,47 @@ def test_catalogue_bracket_before_the_year_is_not_part_of_the_album():
 
     assert parsed.album == "Delain Apocalypse Chill"
     assert parsed.year == 2020
+
+
+# ---------------------------------------------------------------------------
+# Issue #83: technical/edition words in artist or album names survive
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "title, artist, album",
+    [
+        (
+            "Neil Diamond - 12 Songs (2005) [FLAC 16/44.1]",
+            "Neil Diamond",
+            "12 Songs",
+        ),
+        (
+            "Artist - Web of Lies (2019) [FLAC 16/44.1] 10 tracks",
+            "Artist",
+            "Web of Lies",
+        ),
+        (
+            "Digital Underground - Sex Packets (1990) [FLAC 16/44.1]",
+            "Digital Underground",
+            "Sex Packets",
+        ),
+        (
+            "Artist - Live (2019) [FLAC 16/44.1]",
+            "Artist",
+            "Live",
+        ),
+        (
+            "Artist - Vinyl (2019) [FLAC 16/44.1]",
+            "Artist",
+            "Vinyl",
+        ),
+    ],
+)
+def test_media_track_count_and_edition_words_in_names_survive_parsing(
+    title, artist, album
+):
+    parsed = parse(title)
+
+    assert parsed.artist == artist, title
+    assert parsed.album == album, title

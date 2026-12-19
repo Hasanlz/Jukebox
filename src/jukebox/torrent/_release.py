@@ -697,8 +697,8 @@ def _year_is_release_metadata(raw: str, match: re.Match[str]) -> bool:
 
     album = raw[separator.end() :] if separator is not None else raw
     residue = _BRACKET_RE.sub(" ", album)
-    residue = _strip_info_tokens(residue)
     residue = re.sub(rf"(?<!\d){match.group(1)}(?!\d)", " ", residue)
+    residue = _strip_metadata_tail(residue, remove_year=False)
     return bool(residue.strip(" -–—_.:,"))
 
 
@@ -948,43 +948,140 @@ def _split_artist_album(
         if scene is not None:
             return scene
 
-    cleaned = _strip_info_tokens(core, year=year, remove_year=False)
     if group:
         # Remove the group together with the brackets that only held it:
-        # "(2024) [FLAC] [GROUP]" must not become "Album [ ]".
-        cleaned = re.sub(
-            r"[\(\[]\s*" + re.escape(group) + r"\s*[\)\]]", " ", cleaned
+        # "(2024) [FLAC] [GROUP]" must not become "Album [ ]".  Do this before
+        # splitting so a group name can never leak into the artist or album.
+        core = re.sub(
+            r"[\(\[]\s*" + re.escape(group) + r"\s*[\)\]]", " ", core
         )
-        cleaned = re.sub(
-            rf"(?<![A-Za-z0-9]){re.escape(group)}(?![A-Za-z0-9])", " ", cleaned
+        core = re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(group)}(?![A-Za-z0-9])", " ", core
         )
-        cleaned = _strip_info_tokens(cleaned, year=year, remove_year=False)
-    cleaned = _clean_piece(cleaned)
-    if not cleaned:
-        return None, None
+        core = _clean_piece(core)
+        if not core:
+            return None, None
 
-    separator = _MUSIC_SEPARATOR_RE.search(cleaned)
+    # Split before stripping technical tokens: the words in the artist and
+    # album segments are names ("Digital Underground", "12 Songs", "Web of
+    # Lies", "Live", "Vinyl"), not release metadata.  Only trailing technical
+    # context is removed from each segment afterwards.
+    separator = _MUSIC_SEPARATOR_RE.search(core)
     if separator:
-        artist = _clean_piece(cleaned[: separator.start()])
+        artist = _clean_piece(core[: separator.start()])
+        album_text = core[separator.end() :]
+        if release_type:
+            album_text = re.sub(r"(?i)\s+albums?\s*$", "", album_text)
         album = _clean_piece(
-            _strip_info_tokens(cleaned[separator.end() :], year=year, remove_year=True)
+            _strip_metadata_tail(album_text, year=year, remove_year=True)
         )
         album = _strip_scene_tail_tag(album)
         album = _strip_album_noise(album, raw)
-        if release_type:
-            album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
         return artist, album
 
     # No reliable performer separator: keep the whole string as the album
     # rather than inventing an artist.
+    album_text = core
+    if release_type:
+        album_text = re.sub(r"(?i)\s+albums?\s*$", "", album_text)
     album = _clean_piece(
-        _strip_info_tokens(cleaned, year=year, remove_year=True)
+        _strip_metadata_tail(album_text, year=year, remove_year=True)
     )
     album = _strip_scene_tail_tag(album)
     album = _strip_album_noise(album, raw)
-    if release_type:
-        album = _clean_piece(re.sub(r"(?i)\s+albums?\s*$", "", album or ""))
     return None, album
+
+
+# Technical tokens that may trail an album name.  They are only stripped when
+# they sit at the end and leave a name behind.
+_TRAILING_INFO_PATTERNS: tuple[re.Pattern[str], ...] = (
+    *(pattern for _, pattern in _FORMATS),
+    _DEPTH_RATE_RE,
+    _SPACED_DEPTH_RATE_RE,
+    _BIT_DEPTH_RE,
+    _SAMPLE_RATE_RE,
+    _BITRATE_RE,
+    _VBR_RE,
+    _MULTI_DISC_RE,
+    _DISC_WORD_RE,
+    _DISC_TRACK_RE,
+    _TRACK_COUNT_RE,
+    *(pattern for _, pattern in _MEDIA),
+)
+
+# A bare edition word can be an album title ("Live", "Mono", "Score").  Only a
+# clearly qualified edition phrase is stripped from an unbracketed album tail.
+_AMBIGUOUS_TRAILING_EDITIONS = frozenset(
+    {
+        "live",
+        "mono",
+        "stereo",
+        "bootleg",
+        "demo",
+        "demos",
+        "instrumental",
+        "instrumentals",
+        "karaoke",
+        "soundtrack",
+        "ost",
+        "score",
+        "scores",
+    }
+)
+
+
+def _strip_metadata_tail(
+    text: str,
+    *,
+    year: int | None = None,
+    remove_year: bool = False,
+    strip_editions: bool = True,
+) -> str:
+    """Strip release metadata from the trailing context of a name.
+
+    Unlike :func:`_strip_info_tokens`, words inside the name are not removed:
+    the artist and album have already been split out, and "12 Songs" or
+    "Web of Lies" must survive intact.
+    """
+
+    cleaned = text
+    if remove_year and year is not None:
+        candidate = re.sub(rf"(?<!\d){year}(?!\d)", " ", cleaned)
+        # Never erase a title that *is* the year ("Album 1984").
+        if candidate.strip(" -–—_.:,"):
+            cleaned = candidate
+
+    for _ in range(64):
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—_.:,")
+        if not cleaned:
+            break
+        stripped = _strip_one_trailing_info(cleaned)
+        if stripped != cleaned:
+            cleaned = stripped
+            continue
+        if strip_editions:
+            edition = _EDITION_TAIL_RE.search(cleaned)
+            if edition is not None and edition.end() == len(cleaned):
+                phrase = re.sub(
+                    r"[^a-z0-9']+", " ", edition.group(0).casefold()
+                ).strip()
+                remainder = cleaned[: edition.start()].strip(" -–—_.:,")
+                if remainder and phrase not in _AMBIGUOUS_TRAILING_EDITIONS:
+                    cleaned = remainder
+                    continue
+        break
+    return cleaned.strip(" -–—_.:,")
+
+
+def _strip_one_trailing_info(text: str) -> str:
+    for pattern in _TRAILING_INFO_PATTERNS:
+        for match in pattern.finditer(text):
+            if match.end() != len(text) or match.start() == match.end():
+                continue
+            remainder = text[: match.start()].strip(" -–—_.:,")
+            if remainder:
+                return remainder
+    return text
 
 
 def _looks_scene(text: str) -> bool:
