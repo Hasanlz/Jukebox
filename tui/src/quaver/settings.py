@@ -29,10 +29,12 @@ PLATFORM_VALUES = ("deezer", "qobuz", "tidal")
 @dataclass(slots=True)
 class Settings:
     # -- library -------------------------------------------------------
-    download_dir: str = str(Path.home() / "Music" / "Qobuz")
+    download_dir: str = str(Path.home() / "Music")
     quality: str = "hires"  # cd | hires96 | hires
-    dir_template: str = "{artist}/{album}"
-    file_template: str = "{tracknumber} - {title}"
+    # Same defaults as the CLI: dynamic album/playlist directory and
+    # "{tracknumber}. {title} - {artist}" file names.
+    dir_template: str = ""
+    file_template: str = "{tracknumber}. {title} - {artist}"
     lyrics: bool = True
     min_seeders: int = 1
     keep_torrents: bool = False
