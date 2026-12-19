@@ -66,3 +66,21 @@ def test_read_distinguishes_empty_line_from_eof(wizard, monkeypatch):
     assert wizard._read() is None
 
 
+# -- issue 64: --check propagates its exit status ---------------------------
+
+
+def test_wizard_check_exits_nonzero_when_health_check_fails(tmp_path):
+    script = tmp_path / "wizard.py"
+    shutil.copy2(ROOT / "wizard.py", script)
+    env = {"HOME": str(tmp_path / "home"), "PATH": "/usr/bin:/bin"}
+    result = subprocess.run(
+        [sys.executable, str(script), "--check"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "no venv" in result.stdout
+
+
