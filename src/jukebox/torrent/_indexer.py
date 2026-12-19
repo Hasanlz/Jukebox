@@ -125,6 +125,7 @@ class LiveTorznab:
         cleaned_url, embedded_key = _clean_base_url(endpoint)
         self._url = cleaned_url
         self._api_key = api_key or embedded_key
+        self._redaction_marker = _REDACTED
         self._categories = _category_sequence(categories)
         self._limit = limit
         self._retries = max(0, retries)
@@ -220,7 +221,11 @@ class LiveTorznab:
             if status >= 400:
                 raise IndexerError(f"indexer error: HTTP {status}") from None
 
-            releases = parse_torznab(response.content, api_key=self._api_key)
+            releases = parse_torznab(
+                response.content,
+                api_key=self._api_key,
+                redaction_marker=getattr(self, "_redaction_marker", _REDACTED),
+            )
             filtered = [
                 release
                 for release in releases
@@ -311,6 +316,9 @@ class LiveTorznab:
 
         if not url or not self._api_key:
             return url
+        marker = getattr(self, "_redaction_marker", _REDACTED)
+        if marker != _REDACTED:
+            return url.replace(marker, self._api_key)
         return url.replace(_REDACTED, self._api_key)
 
     @property
@@ -367,6 +375,13 @@ class LiveTorznabPool:
         self._indexers = tuple(indexers)
         if not self._indexers:
             raise ValueError("at least one Torznab indexer is required")
+        # Give each client a distinct redaction marker so a pooled release
+        # URL remembers which endpoint's key it was redacted with; restoring
+        # with another endpoint's key would leak one credential to another
+        # site and fail authentication.
+        for position, indexer in enumerate(self._indexers):
+            if isinstance(indexer, LiveTorznab):
+                indexer._redaction_marker = f"[redacted:{position}]"
         self._cooldown = max(0.0, cooldown)
         self._clock = clock
         # A rate-limited Prowlarr endpoint (429) used to sleep for up to 60 s
@@ -475,14 +490,44 @@ class LiveTorznabPool:
             raise errors[0]
 
     def authenticated_url(self, url: str | None) -> str | None:
-        """Restore the configured API key in a redacted download URL.
+        """Restore the API key in a redacted download URL.
 
-        One API key is shared by every endpoint in this configuration, so the
-        first client that recognises it is enough.  Keeping the hop here means
-        the acquisition layer still sees one indexer-shaped object.
+        Endpoints may be configured with distinct API keys.  Search results
+        carry a per-endpoint marker so the original key can be restored even
+        when the download host differs from the Torznab endpoint.  A URL that
+        still uses the generic ``[redacted]`` marker is matched to its
+        endpoint by origin/path; an ambiguous URL with distinct keys is left
+        untouched rather than leaking one endpoint's key to another.
         """
 
         if not url:
+            return url
+        for indexer in self._indexers:
+            marker = getattr(indexer, "_redaction_marker", _REDACTED)
+            if marker != _REDACTED and marker in url:
+                restore = getattr(indexer, "authenticated_url", None)
+                if restore is not None:
+                    restored = restore(url)
+                    if restored != url:
+                        return restored
+                key = getattr(indexer, "_api_key", "")
+                if key:
+                    return url.replace(marker, key)
+        matched = _matching_endpoint_indexer(self._indexers, url)
+        if matched is not None:
+            key = getattr(matched, "_api_key", "")
+            if key:
+                return url.replace(_REDACTED, key)
+            restore = getattr(matched, "authenticated_url", None)
+            return restore(url) if restore is not None else url
+        keys = {
+            key
+            for indexer in self._indexers
+            if (key := getattr(indexer, "_api_key", ""))
+        }
+        if len(keys) == 1:
+            return url.replace(_REDACTED, next(iter(keys)))
+        if keys:
             return url
         for indexer in self._indexers:
             restore = getattr(indexer, "authenticated_url", None)
@@ -491,8 +536,7 @@ class LiveTorznabPool:
             restored = restore(url)
             if restored != url:
                 return restored
-        restore = getattr(self._indexers[0], "authenticated_url", None)
-        return restore(url) if restore is not None else url
+        return url
 
     def close(self) -> None:
         for indexer in self._indexers:
@@ -505,6 +549,45 @@ class LiveTorznabPool:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+
+def _matching_endpoint_indexer(
+    indexers: Sequence[TorznabIndexer], url: str
+) -> TorznabIndexer | None:
+    try:
+        target = urlsplit(url)
+    except ValueError:
+        return None
+    best_length = -1
+    tied: list[TorznabIndexer] = []
+    for indexer in indexers:
+        endpoint = getattr(indexer, "_url", None)
+        if not endpoint:
+            continue
+        try:
+            base = urlsplit(endpoint)
+        except ValueError:
+            continue
+        if target.scheme.casefold() != base.scheme.casefold():
+            continue
+        if target.netloc.casefold() != base.netloc.casefold():
+            continue
+        base_path = base.path.rstrip("/")
+        target_path = target.path.rstrip("/")
+        if base_path and not (
+            target_path == base_path or target_path.startswith(base_path + "/")
+        ):
+            continue
+        length = len(base_path)
+        if length > best_length:
+            best_length = length
+            tied = [indexer]
+        elif length == best_length:
+            tied.append(indexer)
+    if not tied:
+        return None
+    keys = {getattr(indexer, "_api_key", "") for indexer in tied}
+    return tied[0] if len(keys) == 1 else None
 
 
 def _endpoint_label(indexer: TorznabIndexer) -> str:
@@ -574,7 +657,12 @@ def torznab_from_url(
     return LiveTorznabPool(clients)
 
 
-def parse_torznab(payload: bytes | str, *, api_key: str = "") -> list[Release]:
+def parse_torznab(
+    payload: bytes | str,
+    *,
+    api_key: str = "",
+    redaction_marker: str = _REDACTED,
+) -> list[Release]:
     """Parse a Torznab RSS document into canonical releases.
 
     Raises :class:`IndexerError` for malformed XML, a non-RSS document, or a
@@ -619,14 +707,19 @@ def parse_torznab(payload: bytes | str, *, api_key: str = "") -> list[Release]:
     for item in root.iter():
         if _local(item.tag) != "item":
             continue
-        release = _release_from_item(item, channel_indexer, api_key)
+        release = _release_from_item(
+            item, channel_indexer, api_key, redaction_marker
+        )
         if release is not None:
             releases.append(release)
     return releases
 
 
 def _release_from_item(
-    item: ET.Element, channel_indexer: str | None, api_key: str
+    item: ET.Element,
+    channel_indexer: str | None,
+    api_key: str,
+    redaction_marker: str = _REDACTED,
 ) -> Release | None:
     title = _text(_child(item, "title"))
     if not title:
@@ -698,7 +791,7 @@ def _release_from_item(
         value for value in raw_categories if value.strip().isdigit()
     ]
     categories = tuple(
-        _hide_secret(value, api_key) or value
+        _hide_secret(value, api_key, redaction_marker) or value
         for value in dict.fromkeys(numeric_categories or raw_categories)
     )
 
@@ -719,20 +812,21 @@ def _release_from_item(
             "indexer": indexer,
         },
         api_key,
+        redaction_marker,
     )
 
     return Release(
-        title=_hide_secret(title, api_key) or title,
-        indexer=_hide_secret(indexer, api_key),
-        guid=_hide_secret(guid, api_key),
+        title=_hide_secret(title, api_key, redaction_marker) or title,
+        indexer=_hide_secret(indexer, api_key, redaction_marker),
+        guid=_hide_secret(guid, api_key, redaction_marker),
         info_hash=info_hash,
-        magnet_url=_hide_secret(magnet_url, api_key),
-        torrent_url=_hide_secret(torrent_url, api_key),
+        magnet_url=_hide_secret(magnet_url, api_key, redaction_marker),
+        torrent_url=_hide_secret(torrent_url, api_key, redaction_marker),
         size=size,
         seeders=seeders,
         peers=peers,
         categories=categories,
-        publish_date=_hide_secret(publish_date, api_key),
+        publish_date=_hide_secret(publish_date, api_key, redaction_marker),
         quality=None,
         # Release.parsed is the only free-form slot on the domain object; the
         # untouched Torznab item is kept there for diagnostics.  The release
@@ -964,24 +1058,29 @@ def _text(element: ET.Element | None) -> str | None:
     return value or None
 
 
-def _hide_secret(value: str | None, secret: str) -> str | None:
+def _hide_secret(
+    value: str | None, secret: str, marker: str = _REDACTED
+) -> str | None:
     if not value or not secret:
         return value
-    hidden = value.replace(secret, _REDACTED)
+    hidden = value.replace(secret, marker)
     encoded = quote(secret, safe="")
     if encoded != secret:
-        hidden = hidden.replace(encoded, _REDACTED)
+        hidden = hidden.replace(encoded, marker)
     return hidden
 
 
-def _sanitize_payload(value: Any, secret: str) -> Any:
+def _sanitize_payload(
+    value: Any, secret: str, marker: str = _REDACTED
+) -> Any:
     if isinstance(value, str):
-        return _hide_secret(value, secret)
+        return _hide_secret(value, secret, marker)
     if isinstance(value, list):
-        return [_sanitize_payload(item, secret) for item in value]
+        return [_sanitize_payload(item, secret, marker) for item in value]
     if isinstance(value, dict):
         return {
-            key: _sanitize_payload(item, secret) for key, item in value.items()
+            key: _sanitize_payload(item, secret, marker)
+            for key, item in value.items()
         }
     return value
 

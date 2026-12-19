@@ -587,6 +587,104 @@ def test_authenticated_url_reinserts_key_without_storing_it():
     assert client.authenticated_url(None) is None
 
 
+# ---------------------------------------------------------------------------
+# Issue #90: pool restores the API key of the originating endpoint
+# ---------------------------------------------------------------------------
+
+
+def test_pool_authenticated_url_uses_the_endpoint_the_url_belongs_to():
+    pool = LiveTorznabPool(
+        [
+            LiveTorznab("http://prowlarr:9696/1/api", "KEY_ONE"),
+            LiveTorznab("http://prowlarr:9696/2/api", "KEY_TWO"),
+        ]
+    )
+    try:
+        restored = pool.authenticated_url(
+            "http://prowlarr:9696/2/api?t=download&apikey=[redacted]&link=abc"
+        )
+    finally:
+        pool.close()
+
+    assert restored is not None
+    assert "apikey=KEY_TWO" in restored
+    assert "KEY_ONE" not in restored
+
+
+def test_pool_authenticated_url_binds_redaction_from_search_to_its_client():
+    def feed(key: str, number: str) -> str:
+        return f"""<rss version="2.0"
+            xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+          <item><title>Album {number}</title>
+            <link>https://tracker.example/download?apikey={key}&amp;link={number}</link>
+            <torznab:attr name="category" value="3040" />
+            <torznab:attr name="infohash" value="{'a' * 39}{number}" />
+          </item>
+        </channel></rss>"""
+
+    first = make_client(
+        feed_handler(feed("KEY_ONE", "1")),
+        url="http://prowlarr:9696/1/api",
+        api_key="KEY_ONE",
+    )
+    second = make_client(
+        feed_handler(feed("KEY_TWO", "2")),
+        url="http://prowlarr:9696/2/api",
+        api_key="KEY_TWO",
+    )
+    pool = LiveTorznabPool([first, second])
+    try:
+        releases = {release.title: release for release in pool.search("Album")}
+        assert "KEY_ONE" not in (releases["Album 1"].torrent_url or "")
+        assert "KEY_TWO" not in (releases["Album 2"].torrent_url or "")
+
+        restored_first = pool.authenticated_url(releases["Album 1"].torrent_url)
+        restored_second = pool.authenticated_url(releases["Album 2"].torrent_url)
+    finally:
+        pool.close()
+
+    assert restored_first is not None
+    assert "apikey=KEY_ONE" in restored_first
+    assert "KEY_TWO" not in restored_first
+    assert restored_second is not None
+    assert "apikey=KEY_TWO" in restored_second
+    assert "KEY_ONE" not in restored_second
+
+
+def test_pool_does_not_guess_a_key_for_an_unknown_url_with_distinct_keys():
+    pool = LiveTorznabPool(
+        [
+            LiveTorznab("http://prowlarr:9696/1/api", "KEY_ONE"),
+            LiveTorznab("http://prowlarr:9696/2/api", "KEY_TWO"),
+        ]
+    )
+    url = "https://elsewhere.example/download?apikey=[redacted]&link=x"
+    try:
+        restored = pool.authenticated_url(url)
+    finally:
+        pool.close()
+
+    assert restored == url
+
+
+def test_pool_restores_a_url_outside_its_endpoints_when_the_key_is_shared():
+    pool = LiveTorznabPool(
+        [
+            LiveTorznab("http://prowlarr:9696/1/api", "SHARED_KEY"),
+            LiveTorznab("http://prowlarr:9696/2/api", "SHARED_KEY"),
+        ]
+    )
+    try:
+        restored = pool.authenticated_url(
+            "https://elsewhere.example/download?apikey=[redacted]&link=x"
+        )
+    finally:
+        pool.close()
+
+    assert restored is not None
+    assert "apikey=SHARED_KEY" in restored
+
+
 CAPS = """<?xml version="1.0" encoding="UTF-8"?>
 <caps>
   <server version="1.0" />
