@@ -342,6 +342,21 @@ def stage_install(venv: Path) -> bool:
         fail("TUI install failed")
         return False
     good("quaver installed into the venv")
+    for extra, description in (
+        ("archives", "optional .rar/.7z extraction support"),
+        ("big-playlists", "optional Spotify playlists longer than 100 tracks"),
+    ):
+        if ask_bool(f"install the {extra} extra ({description})?", default=False):
+            step(f"installing the {extra} extra")
+            if run([
+                venv_python(venv), "-m", "pip", "install", "-e",
+                f"{REPO_ROOT}[{extra}]",
+            ]) != 0:
+                warn(f"{extra} extra install failed (you can install it later)")
+            else:
+                good(f"{extra} extra installed")
+        else:
+            skipped.append(f"optional {extra} extra (pip install -e \".[{extra}]\" in the venv)")
     return True
 
 
@@ -420,48 +435,59 @@ def stage_preferences(settings: dict) -> dict:
 
 
 def stage_global_command(venv: Path) -> None:
-    stage("Make `quaver` run anywhere")
-    exe = venv_script(venv, "quaver")
-    if not exe.exists():
-        warn("quaver script not found — install stage may have failed")
-        return
+    stage("Make `quaver` and `jukebox` run anywhere")
+    commands = ("quaver", "jukebox")
+    exes = {name: venv_script(venv, name) for name in commands}
+    missing = [name for name, exe in exes.items() if not exe.exists()]
+    if missing:
+        warn("missing console script(s): " + ", ".join(missing)
+             + " — install stage may have failed")
+    for name, exe in exes.items():
+        if not exe.exists():
+            continue
+        if os.name == "nt":
+            good(f"installed {name}: {exe}")
+        else:
+            target = Path.home() / ".local" / "bin" / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            target.symlink_to(exe)
+            good(f"linked {name} → {target}")
     if os.name == "nt":
-        good(f"installed: {exe}")
         say("")
-        step("Run it with the full path, or activate the venv:")
+        step("Run them with the full path, or activate the venv:")
         step("    " + str(venv) + "\\Scripts\\activate")
-        step("    quaver")
-        note("or add the Scripts folder to your PATH to use it anywhere:")
-        note("    " + str(exe.parent))
+        for name in commands:
+            step(f"    {name}")
+        note("or add the Scripts folder to your PATH to use them anywhere:")
+        note("    " + str(exes["quaver"].parent))
         if confirm("add this to your user PATH now"):
             if run(["powershell", "-NoProfile", "-Command",
                     "[Environment]::SetEnvironmentVariable("
                     f"'PATH', [Environment]::GetEnvironmentVariable('PATH','User') "
-                    f"+ ';" + str(exe.parent) + "', 'User')"]) == 0:
+                    f"+ ';" + str(exes["quaver"].parent) + "', 'User')"]) == 0:
                 good("added to user PATH — open a new terminal")
             else:
                 skipped.append("PATH registration (set it manually as shown above)")
-    else:
-        target = Path.home() / ".local" / "bin" / "quaver"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        target.symlink_to(exe)
-        good(f"linked → {target}")
-        path_dirs = os.environ.get("PATH", "").split(os.pathsep)
-        if str(target.parent) not in path_dirs:
-            warn(f"{target.parent} is not on PATH")
-            rc = Path.home() / (".zshrc" if "zsh" in os.environ.get("SHELL", "")
-                                else ".bashrc")
-            if confirm(f"add export PATH to {rc.name} now"):
-                with open(rc, "a") as handle:
-                    handle.write(f'\nexport PATH="$HOME/.local/bin:$PATH"\n')
-                written.append(f"PATH export in {rc}")
-                good("added — open a new shell (or `source " + str(rc) + "`)")
-            else:
-                skipped.append(f"PATH (add: export PATH=\"$HOME/.local/bin:$PATH\")")
+        return
+    if not exes["quaver"].exists():
+        return
+    target = Path.home() / ".local" / "bin" / "quaver"
+    path_dirs = os.environ.get("PATH", "").split(os.pathsep)
+    if str(target.parent) not in path_dirs:
+        warn(f"{target.parent} is not on PATH")
+        rc = Path.home() / (".zshrc" if "zsh" in os.environ.get("SHELL", "")
+                            else ".bashrc")
+        if confirm(f"add export PATH to {rc.name} now"):
+            with open(rc, "a") as handle:
+                handle.write('\nexport PATH="$HOME/.local/bin:$PATH"\n')
+            written.append(f"PATH export in {rc}")
+            good("added — open a new shell (or `source " + str(rc) + "`)")
         else:
-            good("~/.local/bin is on PATH — `quaver` will just work")
+            skipped.append('PATH (add: export PATH="$HOME/.local/bin:$PATH")')
+    else:
+        good("~/.local/bin is on PATH — `quaver` and `jukebox` will just work")
 
 
 def _connection_snippet() -> str:
@@ -555,9 +581,10 @@ def summary(settings: dict, venv: Path) -> None:
     print(f"\n{BOLD}{GREEN}  ✓ Setup complete{RESET}\n")
     for item in written:
         note(f"wrote: {item}")
-    exe = venv_script(venv, "quaver")
-    step(f"start the app:  {exe if os.name == 'nt' else 'quaver'}")
-    step("or use the CLI:  jukebox URL --dir ~/Music")
+    qexe = venv_script(venv, "quaver")
+    jexe = venv_script(venv, "jukebox")
+    step(f"start the app:  {qexe if os.name == 'nt' else 'quaver'}")
+    step(f"or use the CLI:  {jexe if os.name == 'nt' else 'jukebox'} URL --dir ~/Music")
     note(f"library: {settings['download_dir']}")
     note(f"settings: {settings_path()}")
     say("")
@@ -575,6 +602,8 @@ def summary(settings: dict, venv: Path) -> None:
     if not (shutil.which("unrar") or shutil.which("7z") or shutil.which("bsdtar")):
         note("archive note: install the `archives` extra and an extractor for")
         note(".rar/.7z releases (pip install -e \".[archives]\" + unrar or 7z)")
+    note("playlist note: the `big-playlists` extra pages Spotify playlists over")
+    note("100 tracks (pip install -e \".[big-playlists]\")")
     if skipped:
         print("")
         warn("still to do by hand:")

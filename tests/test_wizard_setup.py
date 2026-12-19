@@ -208,3 +208,63 @@ def test_ask_bool_reprompts_on_unrecognized_answer(wizard, monkeypatch):
     assert wizard._parse_bool("no", True) is False
 
 
+# -- issue 70: wizard links jukebox + quaver and offers optional extras ------
+
+
+def test_stage_global_command_links_both_commands(wizard, monkeypatch, tmp_path):
+    venv = tmp_path / "venv"
+    bin_dir = venv / "bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("quaver", "jukebox"):
+        script = bin_dir / name
+        script.write_text("#!/bin/sh\n")
+        script.chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(wizard.Path, "home", staticmethod(lambda: home))
+    monkeypatch.setenv("PATH", str(home / ".local" / "bin") + ":/usr/bin:/bin")
+    wizard.stage_global_command(venv)
+    for name in ("quaver", "jukebox"):
+        link = home / ".local" / "bin" / name
+        assert link.is_symlink()
+        assert link.resolve() == (bin_dir / name).resolve()
+
+
+def test_stage_install_offers_optional_extras(wizard, monkeypatch, tmp_path):
+    venv = tmp_path / "venv"
+    python = venv / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    monkeypatch.setattr(wizard, "venv_python", lambda v: python)
+    monkeypatch.setattr(wizard, "confirm", lambda text: True)
+    prompts = []
+
+    def fake_ask_bool(text, default=False):
+        prompts.append((text, default))
+        return "archives" in text
+
+    monkeypatch.setattr(wizard, "ask_bool", fake_ask_bool)
+    commands = []
+    monkeypatch.setattr(wizard, "run", lambda cmd, cwd=None: commands.append(cmd) or 0)
+    assert wizard.stage_install(venv) is True
+    assert any("archives" in text for text, _ in prompts)
+    assert any("big-playlists" in text for text, _ in prompts)
+    assert all(default is False for _, default in prompts)
+    assert any("[archives]" in " ".join(map(str, cmd)) for cmd in commands)
+    assert not any("[big-playlists]" in " ".join(map(str, cmd)) for cmd in commands)
+
+
+def test_summary_mentions_jukebox_and_optional_extras(wizard, monkeypatch, tmp_path, capsys):
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    settings = {
+        "download_dir": str(tmp_path / "music"),
+    }
+    monkeypatch.setattr(wizard, "settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(wizard, "clear", lambda: None)
+    wizard.summary(settings, venv)
+    output = capsys.readouterr().out
+    assert "jukebox" in output
+    assert "big-playlists" in output
+
+
