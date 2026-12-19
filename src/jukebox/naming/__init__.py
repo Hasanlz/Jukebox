@@ -1,10 +1,28 @@
 import re
+import string
 from dataclasses import dataclass
 from pathlib import Path
 
 from jukebox.domain import Track
 
 _ILLEGAL = re.compile(r'[<>:"|?*\x00-\x1f\\/]')
+_PLACEHOLDERS = frozenset(
+    {"artist", "album", "collection", "title", "tracknumber", "disc", "year"}
+)
+
+
+def _validate_template(template: str, *, label: str) -> None:
+    try:
+        parsed = list(string.Formatter().parse(template))
+    except ValueError as error:
+        raise ValueError(f"invalid {label} template: {error}") from error
+    for _, field_name, _, _ in parsed:
+        if field_name is None:
+            continue
+        if field_name not in _PLACEHOLDERS:
+            raise ValueError(
+                f"unknown placeholder in {label} template: {{{field_name}}}"
+            )
 
 
 def _clean(value: str) -> str:
@@ -32,6 +50,20 @@ class Naming:
     directory_template: str
     filename_template: str
     root: Path = Path(".")
+
+    def __post_init__(self) -> None:
+        _validate_template(self.filename_template, label="filename")
+        if "/" in self.filename_template or "\\" in self.filename_template:
+            raise ValueError("filename_template must not contain path separators")
+        directory = self.directory_template.strip()
+        if directory:
+            _validate_template(directory, label="directory")
+            if directory.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", directory):
+                raise ValueError("directory_template must not be an absolute path")
+            if any(part == ".." for part in re.split(r"[\\/]", directory)):
+                raise ValueError(
+                    "directory_template must not contain '..' components"
+                )
 
     def path_for(self, track: Track, extension: str = ".flac") -> Path:
         values = {

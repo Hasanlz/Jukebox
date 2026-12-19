@@ -35,15 +35,32 @@ def test_missing_track_number_leaves_placeholder_empty():
 
 
 def test_unknown_placeholder_raises():
-    naming = Naming("{artist}/{album}", "{bogus}")
-    with pytest.raises(ValueError):
-        naming.path_for(make_track())
+    with pytest.raises(ValueError, match="unknown placeholder"):
+        Naming("{artist}/{album}", "{bogus}")
 
 
 def test_filename_template_rejects_path_separators():
-    naming = Naming("{artist}", "{album}/{title}")
-    with pytest.raises(ValueError):
-        naming.path_for(make_track())
+    with pytest.raises(ValueError, match="path separators"):
+        Naming("{artist}", "{album}/{title}")
+
+
+def test_unknown_directory_placeholder_raises():
+    with pytest.raises(ValueError, match="unknown placeholder"):
+        Naming("{bogus}", "{title}")
+
+
+def test_directory_template_rejects_parent_components():
+    with pytest.raises(ValueError, match=r"\.\."):
+        Naming("../escape", "{title}")
+    with pytest.raises(ValueError, match=r"\.\."):
+        Naming("{artist}/../{album}", "{title}")
+
+
+def test_directory_template_rejects_absolute_paths():
+    with pytest.raises(ValueError, match="absolute"):
+        Naming("/escape", "{title}")
+    with pytest.raises(ValueError, match="absolute"):
+        Naming("C:/escape", "{title}")
 
 
 def test_collapses_whitespace_and_trailing_dots():

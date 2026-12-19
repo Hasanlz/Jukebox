@@ -1069,6 +1069,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.doctor:
         return _doctor(client_config, args.max_parallel)
 
+    root = Path(args.dir).expanduser()
+    try:
+        naming = Naming(args.dir_template, args.file_template, root=root)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
     # Validation happens before any adapter, indexer or metadata request is
     # constructed, so a missing variable fails without touching a URL.
     missing = missing_indexer(indexer_config)
@@ -1108,9 +1115,6 @@ def main(argv: list[str] | None = None) -> int:
             except Exception as error:  # noqa: BLE001 - startup boundary
                 reporter.err(f"error: cannot use qBittorrent: {error}")
                 return 2
-
-        root = Path(args.dir).expanduser()
-        naming = Naming(args.dir_template, args.file_template, root=root)
 
         if args.dry_run and not args.urls:
             reporter.err(

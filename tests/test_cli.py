@@ -581,6 +581,47 @@ def test_qbittorrent_credentials_are_required_unless_an_api_key_is_set(
     assert "QBITTORRENT_API_KEY" in captured.err
 
 
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--file-template", "../{title}"),
+        ("--file-template", "{bogus}"),
+        ("--dir-template", "../escape"),
+        ("--dir-template", "/absolute"),
+        ("--dir-template", "{bogus}"),
+    ],
+)
+def test_invalid_naming_template_fails_before_any_network_work(
+    tmp_path, monkeypatch, capsys, flag, value
+):
+    configure_env(monkeypatch)
+    monkeypatch.setattr(
+        cli, "build_indexer", lambda settings: pytest.fail("indexer built")
+    )
+    monkeypatch.setattr(
+        cli, "build_platforms", lambda: pytest.fail("metadata adapters built")
+    )
+    monkeypatch.setattr(
+        cli, "collect", lambda *a, **k: pytest.fail("URL fetched")
+    )
+
+    code = cli.main(
+        [
+            SPOTIFY_ALBUM,
+            "--dir",
+            str(tmp_path),
+            "--dry-run",
+            flag,
+            value,
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "error:" in captured.err
+    assert not (tmp_path / ".queue.sqlite3").exists()
+
+
 def test_dry_run_does_not_require_qbittorrent(tmp_path, monkeypatch, capsys):
     configure_env(
         monkeypatch,
