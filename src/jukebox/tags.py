@@ -17,6 +17,11 @@ from jukebox.text import clean_album_tag
 
 log = logging.getLogger(__name__)
 
+#: Cover art is a small sidecar image; refuse anything that could exhaust
+#: memory before the magic-byte check can reject it.
+MAX_COVER_BYTES = 5 * 1024 * 1024
+_MAX_COVER_BYTES = MAX_COVER_BYTES
+
 
 def apply(
     path: Path,
@@ -127,7 +132,26 @@ def _cover(url: str, source: ByteSource) -> Picture:
 
 def _cover_bytes(url: str, source: ByteSource) -> bytes:
     response = source.stream(url, 0)
-    return b"".join(response.chunks)
+    try:
+        if not 200 <= response.status < 300:
+            raise ValueError(f"cover download failed with HTTP {response.status}")
+        if response.length is not None and response.length > _MAX_COVER_BYTES:
+            raise ValueError("cover image is too large")
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in response.chunks:
+            size += len(chunk)
+            if size > _MAX_COVER_BYTES:
+                raise ValueError("cover image is too large")
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if _mime(data) is None:
+            raise ValueError("cover is not a jpeg or png")
+        return data
+    finally:
+        close = getattr(response, "close", None)
+        if close is not None:
+            close()
 
 
 def _mime(data: bytes) -> str | None:
