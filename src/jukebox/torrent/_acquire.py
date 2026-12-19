@@ -683,6 +683,12 @@ class AcquisitionRunner:
                         result.reason
                         or f"{REASON_IMPORT}: track missing from release"
                     )
+                    self._record_candidate(
+                        acquisition,
+                        release,
+                        reason=last_reason,
+                        selected=False,
+                    )
                     hard_reason = result.hard
                 finally:
                     self._release_space(reserved)

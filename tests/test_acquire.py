@@ -966,6 +966,49 @@ def test_planner_accepts_ready_made_plans_without_exploding():
     assert report.complete_count == 2
 
 
+def test_import_failure_is_recorded_on_candidate_and_exhausted_across_runs():
+    occurrence = WantedOccurrence.direct(track("t1", title="Song"))
+    queue = make_queue([occurrence])
+    release = album_release(tracks=10)
+    importer = FakeImporter(
+        [
+            lambda wanted: ImportResult(
+                missing=tuple(item.key for item in wanted)
+            )
+            for _ in range(3)
+        ]
+    )
+    client = FakeClient()
+
+    instance = runner(
+        indexer=FakeIndexer(default=[release]),
+        client=client,
+        importer=importer,
+        queue=queue,
+        quality=Quality.CD,
+        max_attempts=2,
+    )
+
+    instance.run()
+    candidate = queue.candidates(occurrence.acquisition_id)[0]
+    assert candidate.selected is False
+    assert candidate.reason and "missing" in candidate.reason
+    assert candidate.attempts == 1
+
+    instance.run()
+    candidate = queue.candidates(occurrence.acquisition_id)[0]
+    assert candidate.selected is False
+    assert candidate.reason and "missing" in candidate.reason
+    assert candidate.attempts == 2
+    assert len(client.added) == 2
+    assert client.waits == 2
+
+    instance.run()
+    assert len(client.added) == 2
+    assert client.waits == 2
+    assert len(importer.calls) == 2
+
+
 def test_missing_tracks_without_another_candidate_end_unmatched():
     occurrence = WantedOccurrence.direct(track("t1", title="Song"))
     queue = make_queue([occurrence])
