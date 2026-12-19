@@ -61,14 +61,16 @@ def _tty():
     return sys.stdin
 
 
-def _read(prompt: str = "") -> str:
+def _read(prompt: str = "") -> str | None:
     handle = _tty()
     try:
         if prompt:
             print(prompt, end="", flush=True)
         line = handle.readline()
     except OSError:
-        return ""
+        return None
+    if line == "":
+        return None
     return line.rstrip("\n")
 
 
@@ -122,7 +124,7 @@ def pause(text: str = "Press Enter to continue") -> None:
     if DEFAULTS:
         return
     answer = _read(f"  {DIM}{text}{RESET} ")
-    if answer == "":
+    if answer is None:
         cancel()
 
 
