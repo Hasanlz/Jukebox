@@ -140,6 +140,7 @@ def renumber(
             disc_number=track.disc_number,
             isrc=track.isrc,
             cover_url=track.cover_url,
+            alternate_albums=track.alternate_albums,
         )
         for position, track in enumerate(tracks, start=1)
     ]

@@ -24,6 +24,22 @@ def test_renumber_assigns_playlist_positions():
     assert [t.id for t in renumbered] == ["t1", "t2"]
 
 
+def test_renumber_preserves_alternate_albums():
+    tracks = [
+        Track(
+            id="t1",
+            title="T",
+            artist="A",
+            album="Al",
+            alternate_albums=("Compilation", "Soundtrack"),
+        )
+    ]
+
+    renumbered = renumber(tracks, collection="PL")
+
+    assert renumbered[0].alternate_albums == ("Compilation", "Soundtrack")
+
+
 def test_in_memory_queue_dedupes_completed_tracks():
     queue = InMemoryQueue()
     track = Track(id="t1", title="Song", artist="A", album="B")
