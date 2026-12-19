@@ -1068,3 +1068,30 @@ def test_missing_tracks_without_another_candidate_end_unmatched():
     row = queue.occurrence(occurrence.key)
     assert row.status is State.UNMATCHED
     assert row.reason and "missing" in row.reason
+
+
+def test_source_normalizes_or_falls_back_from_malformed_release_hashes():
+    valid = hashlib.sha1(b"valid").hexdigest()
+    occurrence = WantedOccurrence.direct(track("t1", title="Song"))
+    instance = runner(
+        indexer=FakeIndexer(default=[]),
+        client=FakeClient(),
+        importer=FakeImporter([]),
+        queue=make_queue([occurrence]),
+    )
+    with_magnet = replace(
+        album_release(tracks=10),
+        info_hash="not-a-hash",
+        magnet_url=f"magnet:?xt=urn:btih:{valid}",
+    )
+    source = instance._source(with_magnet)
+    assert source is not None
+    assert source.info_hash == valid
+
+    without_source = replace(
+        album_release(tracks=10),
+        info_hash="not-a-hash",
+        magnet_url=None,
+        torrent_url=None,
+    )
+    assert instance._source(without_source) is None

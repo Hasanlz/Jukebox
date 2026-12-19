@@ -903,7 +903,12 @@ class AcquisitionRunner:
         acquisition: Acquisition,
         release: Release,
     ) -> _DownloadResult:
-        source = self._source(release)
+        try:
+            source = self._source(release)
+        except (TypeError, ValueError) as error:
+            reason = f"{REASON_DOWNLOAD}: unusable release source: {error}"
+            self._record_candidate(acquisition, release, reason=reason)
+            return _DownloadResult(reason=reason)
         if source is None:
             reason = f"{REASON_DOWNLOAD}: release has no magnet or torrent URL"
             self._record_candidate(acquisition, release, reason=reason)
@@ -1037,12 +1042,17 @@ class AcquisitionRunner:
         )
 
     def _source(self, release: Release) -> TorrentSource | None:
-        info_hash = release.info_hash
+        # A malformed persisted/indexer hash must not make TorrentSource raise;
+        # normalize it and let a valid magnet derive the real hash instead.
+        info_hash = (
+            normalize_info_hash(release.info_hash) if release.info_hash else None
+        )
         if release.magnet_url:
+            magnet_hash = info_hash or info_hash_from_magnet(release.magnet_url)
             return TorrentSource.magnet(
                 release.magnet_url,
                 name=release.title,
-                info_hash=info_hash or info_hash_from_magnet(release.magnet_url),
+                info_hash=normalize_info_hash(magnet_hash) if magnet_hash else None,
             )
         torrent_url = self._authenticated(release.torrent_url)
         if torrent_url:
