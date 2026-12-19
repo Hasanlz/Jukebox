@@ -657,7 +657,8 @@ def _re_enrich_queue(queue: SqliteQueue) -> None:
     incomplete = [
         occurrence
         for occurrence in queue.occurrences()
-        if needs_enrichment(occurrence.track)
+        if occurrence.status is not State.COMPLETE
+        and needs_enrichment(occurrence.track)
     ]
     if not incomplete:
         return

@@ -1209,6 +1209,71 @@ def test_resume_reenriches_incomplete_queue_rows_and_persists_them(
     assert untouched == complete_track
 
 
+def test_resume_does_not_re_enrich_completed_rows(tmp_path, monkeypatch):
+    configure_env(monkeypatch)
+    db = tmp_path / "q.sqlite3"
+    complete_track = Track(
+        id="t1",
+        title="In the End",
+        artist="Linkin Park",
+        duration_seconds=216,
+        platform="spotify",
+        native_id="t1",
+    )
+    pending_track = Track(
+        id="t2",
+        title="Numb",
+        artist="Linkin Park",
+        duration_seconds=185,
+        platform="spotify",
+        native_id="t2",
+    )
+    queue = SqliteQueue(db)
+    complete = WantedOccurrence.direct(complete_track)
+    pending = WantedOccurrence.direct(pending_track)
+    queue.add_occurrences([complete, pending])
+    queue.complete_occurrence(complete.key, "/music/in-the-end.flac")
+    queue.close()
+
+    seen: list[list[str]] = []
+
+    def fake_enrich(occurrences):
+        occurrences = list(occurrences)
+        seen.append([occurrence.key for occurrence in occurrences])
+        return occurrences
+
+    monkeypatch.setattr(cli, "enrich_occurrences", fake_enrich)
+    wire(
+        monkeypatch,
+        platform=FakePlatform("spotify"),
+        indexer=FakeIndexer(),
+        client=FakeClient(),
+    )
+
+    code = cli.main(
+        [
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(db),
+            "--quality",
+            "cd",
+            "--limit",
+            "0",
+        ]
+    )
+
+    assert code == 0
+    assert seen == [[pending.key]]
+    reopened = SqliteQueue(db)
+    try:
+        untouched = reopened.occurrence(complete.key)
+    finally:
+        reopened.close()
+    assert untouched.track == complete_track
+    assert untouched.status.value == "complete"
+
+
 def test_metadata_failure_is_visible_and_not_a_crash(
     tmp_path, monkeypatch, capsys
 ):
