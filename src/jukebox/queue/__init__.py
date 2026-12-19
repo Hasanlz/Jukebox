@@ -41,7 +41,7 @@ from jukebox.queue._model import (
     release_to_dict,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _synchronized(method):
@@ -145,7 +145,14 @@ class Queue(ABC):
     ) -> None: ...
 
     @abstractmethod
-    def upsert_acquisition(self, acquisition: Acquisition) -> Acquisition: ...
+    def upsert_acquisition(self, acquisition: Acquisition) -> Acquisition:
+        """Insert or fully replace an acquisition row, including state.
+
+        Every persistent field (state, attempts, selected release, reason and
+        alternate albums) moves with the supplied value; metadata-only refresh
+        while adding occurrences is a separate internal operation.
+        """
+        ...
 
     @abstractmethod
     def acquisition(self, identifier: str) -> Acquisition | None: ...
@@ -454,10 +461,22 @@ class InMemoryQueue(Queue):
 
     def _ensure_acquisition(self, occurrence: WantedOccurrence) -> None:
         assert occurrence.acquisition_id is not None
-        if occurrence.acquisition_id not in self._acquisitions:
-            self._acquisitions[occurrence.acquisition_id] = (
-                Acquisition.for_occurrence(occurrence)
-            )
+        fresh = Acquisition.for_occurrence(occurrence)
+        existing = self._acquisitions.get(fresh.id)
+        if existing is None:
+            self._acquisitions[fresh.id] = fresh
+            return
+        self._acquisitions[fresh.id] = replace(
+            existing,
+            kind=fresh.kind,
+            title=fresh.title,
+            artist=fresh.artist,
+            album=fresh.album,
+            year=fresh.year,
+            platform=fresh.platform,
+            native_id=fresh.native_id,
+            alternate_albums=fresh.alternate_albums,
+        )
 
 
 _ACTIVE_OR_DONE = frozenset(
@@ -477,7 +496,7 @@ _V2_SCHEMA = (
     "title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT, year INTEGER,"
     "platform TEXT, native_id TEXT, state TEXT NOT NULL,"
     "attempts INTEGER NOT NULL DEFAULT 0, selected_json TEXT, reason TEXT,"
-    "seq INTEGER NOT NULL)",
+    "seq INTEGER NOT NULL, alternate_albums_json TEXT)",
     "CREATE INDEX IF NOT EXISTS acquisitions_seq ON acquisitions(seq)",
     "CREATE TABLE IF NOT EXISTS wanted ("
     "key TEXT PRIMARY KEY, kind TEXT NOT NULL, platform TEXT NOT NULL,"
@@ -537,8 +556,26 @@ class SqliteQueue(Queue):
 
         if self._schema_version() is None:
             self._migrate(path, existed=existed)
+        self._ensure_acquisition_columns()
 
     # -- schema / migration ---------------------------------------------
+    def _ensure_acquisition_columns(self) -> None:
+        """Add columns introduced after schema v2 to existing databases."""
+
+        columns = {
+            row[1]
+            for row in self._db.execute("PRAGMA table_info(acquisitions)")
+        }
+        with self._db:
+            if "alternate_albums_json" not in columns:
+                self._db.execute(
+                    "ALTER TABLE acquisitions ADD COLUMN alternate_albums_json TEXT"
+                )
+            self._db.execute(
+                "INSERT INTO meta (key, value) VALUES ('schema_version', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(SCHEMA_VERSION),),
+            )
     def _schema_version(self) -> int | None:
         try:
             row = self._db.execute(
@@ -790,10 +827,64 @@ class SqliteQueue(Queue):
 
     def upsert_acquisition(self, acquisition: Acquisition) -> Acquisition:
         with self._db:
-            self._insert_acquisition(acquisition)
+            existing = self._db.execute(
+                "SELECT id FROM acquisitions WHERE key = ?",
+                (acquisition.key,),
+            ).fetchone()
+            selected_json = json.dumps(release_to_dict(acquisition.selected))
+            alternates_json = json.dumps(list(acquisition.alternate_albums))
+            if existing is not None:
+                self._db.execute(
+                    "UPDATE acquisitions SET kind = ?, title = ?, artist = ?,"
+                    " album = ?, year = ?, platform = ?, native_id = ?,"
+                    " state = ?, attempts = ?, selected_json = ?, reason = ?,"
+                    " alternate_albums_json = ? WHERE id = ?",
+                    (
+                        acquisition.kind,
+                        acquisition.title,
+                        acquisition.artist,
+                        acquisition.album,
+                        acquisition.year,
+                        acquisition.platform,
+                        acquisition.native_id,
+                        acquisition.state.value,
+                        acquisition.attempts,
+                        selected_json,
+                        acquisition.reason,
+                        alternates_json,
+                        existing[0],
+                    ),
+                )
+                return acquisition
+            seq = self._next_seq("acquisitions")
+            self._db.execute(
+                "INSERT INTO acquisitions (id, key, kind, title, artist, album,"
+                " year, platform, native_id, state, attempts, selected_json,"
+                " reason, seq, alternate_albums_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    acquisition.id,
+                    acquisition.key,
+                    acquisition.kind,
+                    acquisition.title,
+                    acquisition.artist,
+                    acquisition.album,
+                    acquisition.year,
+                    acquisition.platform,
+                    acquisition.native_id,
+                    acquisition.state.value,
+                    acquisition.attempts,
+                    selected_json,
+                    acquisition.reason,
+                    seq,
+                    alternates_json,
+                ),
+            )
         return acquisition
 
     def _insert_acquisition(self, acquisition: Acquisition) -> None:
+        """Ensure the row exists, refreshing metadata without losing progress."""
+
         existing = self._db.execute(
             "SELECT id, selected_json FROM acquisitions WHERE key = ?",
             (acquisition.key,),
@@ -801,7 +892,8 @@ class SqliteQueue(Queue):
         if existing is not None:
             self._db.execute(
                 "UPDATE acquisitions SET kind = ?, title = ?, artist = ?,"
-                " album = ?, year = ?, platform = ?, native_id = ? WHERE id = ?",
+                " album = ?, year = ?, platform = ?, native_id = ?,"
+                " alternate_albums_json = ? WHERE id = ?",
                 (
                     acquisition.kind,
                     acquisition.title,
@@ -810,6 +902,7 @@ class SqliteQueue(Queue):
                     acquisition.year,
                     acquisition.platform,
                     acquisition.native_id,
+                    json.dumps(list(acquisition.alternate_albums)),
                     existing[0],
                 ),
             )
@@ -817,8 +910,9 @@ class SqliteQueue(Queue):
         seq = self._next_seq("acquisitions")
         self._db.execute(
             "INSERT INTO acquisitions (id, key, kind, title, artist, album, year,"
-            " platform, native_id, state, attempts, selected_json, reason, seq)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " platform, native_id, state, attempts, selected_json, reason, seq,"
+            " alternate_albums_json)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 acquisition.id,
                 acquisition.key,
@@ -834,6 +928,7 @@ class SqliteQueue(Queue):
                 json.dumps(release_to_dict(acquisition.selected)),
                 acquisition.reason,
                 seq,
+                json.dumps(list(acquisition.alternate_albums)),
             ),
         )
 
@@ -1043,7 +1138,7 @@ class SqliteQueue(Queue):
     @staticmethod
     def _row_to_acquisition(row: tuple[Any, ...]) -> Acquisition:
         # id, key, kind, title, artist, album, year, platform, native_id,
-        # state, attempts, selected_json, reason, seq
+        # state, attempts, selected_json, reason, seq, alternate_albums_json
         return Acquisition(
             id=row[0],
             key=row[1],
@@ -1058,6 +1153,9 @@ class SqliteQueue(Queue):
             attempts=row[10],
             selected=release_from_dict(json.loads(row[11])) if row[11] else None,
             reason=row[12],
+            alternate_albums=tuple(json.loads(row[14]) or ())
+            if row[14]
+            else (),
         )
 
     @staticmethod

@@ -308,6 +308,7 @@ class Acquisition:
             year=track.year,
             platform=occurrence.platform,
             native_id=occurrence.native_id,
+            alternate_albums=tuple(track.alternate_albums or ()),
         )
 
 

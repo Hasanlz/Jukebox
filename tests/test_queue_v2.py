@@ -481,3 +481,93 @@ def test_album_occurrences_for_duplicate_and_missing_disc_numbers_are_distinct()
 
     assert len({occurrence.key for occurrence in occurrences}) == 3
     assert all(occurrence.acquisition_id for occurrence in occurrences)
+
+
+def test_upsert_acquisition_replaces_all_fields_in_both_queues(queue):
+    queue.upsert_acquisition(
+        Acquisition(id="a1", key="k1", title="T", artist="A", kind="album")
+    )
+    queue.set_acquisition_state("a1", State.SEARCHING, reason="r")
+    queue.record_attempt("a1")
+    queue.select_release("a1", Release(title="rel", info_hash="a" * 40))
+
+    queue.upsert_acquisition(
+        Acquisition(
+            id="a1",
+            key="k1",
+            title="T2",
+            artist="A2",
+            kind="album",
+            alternate_albums=("Comp",),
+        )
+    )
+
+    got = queue.acquisition("a1")
+    assert got.title == "T2"
+    assert got.state is State.PENDING
+    assert got.attempts == 0
+    assert got.reason is None
+    assert got.alternate_albums == ("Comp",)
+    assert got.selected is None
+
+
+def test_sqlite_acquisition_alternate_albums_survive_reopen(tmp_path):
+    path = tmp_path / "q.sqlite3"
+    queue = SqliteQueue(path)
+    queue.upsert_acquisition(
+        Acquisition(
+            id="a1",
+            key="k1",
+            title="T",
+            artist="A",
+            kind="album",
+            alternate_albums=("Compilation", "Soundtrack"),
+        )
+    )
+    queue.close()
+
+    reopened = SqliteQueue(path)
+    try:
+        assert reopened.acquisition("a1").alternate_albums == (
+            "Compilation",
+            "Soundtrack",
+        )
+    finally:
+        reopened.close()
+
+
+def test_old_v2_database_gains_alternate_albums_column(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    connection.execute(
+        "INSERT INTO meta (key, value) VALUES ('schema_version', '2')"
+    )
+    connection.execute(
+        "CREATE TABLE acquisitions ("
+        "id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,"
+        "title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT, year INTEGER,"
+        "platform TEXT, native_id TEXT, state TEXT NOT NULL,"
+        "attempts INTEGER NOT NULL DEFAULT 0, selected_json TEXT, reason TEXT,"
+        "seq INTEGER NOT NULL)"
+    )
+    connection.commit()
+    connection.close()
+
+    queue = SqliteQueue(path)
+    try:
+        queue.upsert_acquisition(
+            Acquisition(
+                id="a1",
+                key="k1",
+                title="T",
+                artist="A",
+                kind="album",
+                alternate_albums=("Comp",),
+            )
+        )
+        assert queue.acquisition("a1").alternate_albums == ("Comp",)
+    finally:
+        queue.close()
