@@ -1006,6 +1006,10 @@ class AcquisitionRunner:
                 restarted_from_cache = True
                 handle = None
                 continue
+            # Only STALLED has a cache-restart retry.  TIMEOUT, ERROR and
+            # MISSING_FILES must leave the handle instead of calling wait()
+            # on it again, which would double the completion timeout.
+            break
 
         return _DownloadResult(
             reason=last_reason or f"{REASON_DOWNLOAD}: release previously failed",

@@ -517,6 +517,45 @@ def test_a_failed_release_is_retried_from_the_torrent_cache():
     assert all(row.status is State.COMPLETE for row in queue.occurrences())
 
 
+@pytest.mark.parametrize(
+    "failure_reason",
+    [
+        TorrentFailureReason.TIMEOUT,
+        TorrentFailureReason.ERROR,
+        TorrentFailureReason.MISSING_FILES,
+    ],
+)
+def test_non_stalled_wait_failure_does_not_wait_on_the_same_handle_again(
+    failure_reason,
+):
+    occurrences = album_occurrences(count=1)
+    queue = make_queue(occurrences)
+    release = album_release(tracks=1)
+    client = FakeClient(
+        wait_results=[
+            TorrentFailure(
+                info_hash=release.info_hash,
+                reason=failure_reason,
+                message=failure_reason.value,
+            )
+        ]
+    )
+
+    runner(
+        indexer=FakeIndexer(default=[release]),
+        client=client,
+        importer=FakeImporter(),
+        queue=queue,
+        quality=Quality.CD,
+        max_attempts=2,
+    ).run()
+
+    assert len(client.added) == 1
+    assert client.waits == 1
+    row = queue.occurrence(occurrences[0].key)
+    assert failure_reason.value in (row.reason or "")
+
+
 def test_lossy_only_reason_surfaces_on_unmatched_occurrence():
     occurrence = WantedOccurrence.direct(track("t1", title="Song"))
     queue = make_queue([occurrence])
