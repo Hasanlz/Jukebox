@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,7 @@ class PlayerState:
     duration: float | None = None
     label: str = ""
     backend: str = ""
+    error: str = ""
 
 
 class NullPlayer:
@@ -77,7 +79,7 @@ class MpvPlayer:
     supports_pause = True
 
     def __init__(self) -> None:
-        name = f"quaver-mpv-{os.getpid()}"
+        name = f"quaver-mpv-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         if WINDOWS:
             self._target = rf"\\.\pipe\{name}"
         else:
@@ -87,6 +89,11 @@ class MpvPlayer:
         self._start_mpv()
 
     def _start_mpv(self) -> None:
+        if not WINDOWS:
+            try:
+                os.unlink(self._target)
+            except OSError:
+                pass
         self._proc = subprocess.Popen(
             [
                 "mpv",
@@ -101,9 +108,34 @@ class MpvPlayer:
             **detach_kwargs(),
         )
         for _ in range(50):
+            code = self._proc.poll()
+            if code is not None:
+                self._abort_start()
+                raise OSError(f"mpv exited during startup (status {code})")
             if self._target_available():
                 return
             time.sleep(0.1)
+        self._abort_start()
+        raise OSError("mpv did not open its IPC socket")
+
+    def _abort_start(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1)
+            except (subprocess.TimeoutExpired, OSError):
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1)
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+        if not WINDOWS:
+            try:
+                os.unlink(self._target)
+            except OSError:
+                pass
 
     def _target_available(self) -> bool:
         if WINDOWS:
@@ -138,12 +170,26 @@ class MpvPlayer:
             return None
 
     def play(self, source: str | Path, label: str) -> None:
-        self._command(["loadfile", str(source), "replace"])
+        reply = self._command(["loadfile", str(source), "replace"])
+        if not isinstance(reply, dict) or reply.get("error") != "success":
+            reason = (
+                reply.get("error")
+                if isinstance(reply, dict)
+                else "no reply from mpv"
+            )
+            self.state.loaded = False
+            self.state.paused = False
+            self.state.label = ""
+            self.state.position = 0.0
+            self.state.duration = None
+            self.state.error = f"mpv could not load the track: {reason}"
+            return
         self.state.loaded = True
         self.state.paused = False
         self.state.label = label
         self.state.position = 0.0
         self.state.duration = None
+        self.state.error = ""
 
     def toggle(self) -> bool | None:
         if not self.state.loaded:
