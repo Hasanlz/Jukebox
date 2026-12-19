@@ -1348,3 +1348,37 @@ def test_catalogue_bracket_before_the_year_is_not_part_of_the_album():
 
     assert parsed.album == "Delain Apocalypse Chill"
     assert parsed.year == 2020
+
+
+# ---------------------------------------------------------------------------
+# Issue #84: bare sample-rate numbers outside a technical bracket are not rates
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Artist - Complete Works (2020) [FLAC 24bit] 192 tracks",
+        "Artist - Album (2020) 48 tracks [FLAC 24bit]",
+        "Artist - Album (2020) [FLAC 24bit] 96 songs",
+        "Artist - Album (2020) [FLAC 24bit] 192",
+    ],
+)
+def test_flac_track_counts_do_not_become_sample_rates(title):
+    parsed = parse(title)
+    assert parsed.format == "FLAC"
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate is None
+    assert parsed.quality is Quality.HIRES_96
+    assert "unknown_flac_spec" in parsed.warnings
+
+
+def test_bare_flac_sample_rate_inside_technical_bracket_still_parses():
+    parsed = parse("Adele - 25 (2015) [FLAC 192]")
+    assert parsed.sample_rate == 192.0
+
+
+def test_flac_track_count_inside_bracket_is_not_a_sample_rate():
+    parsed = parse("Artist - Album (2020) [FLAC 24bit 192 tracks]")
+    assert parsed.bit_depth == 24
+    assert parsed.sample_rate is None
