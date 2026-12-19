@@ -278,6 +278,7 @@ class Previewed(Message):
         occurrences: list[WantedOccurrence],
         failures: list[str],
         note: str = "",
+        token: int = 0,
     ) -> None:
         super().__init__()
         self.url = url
@@ -285,6 +286,7 @@ class Previewed(Message):
         self.occurrences = occurrences
         self.failures = failures
         self.note = note
+        self.token = token
 
 
 class Ingested(Message):
@@ -481,6 +483,7 @@ class MainScreen(Screen):
         self._highlight_occurrence: str | None = None
         self._preview_occurrences: list[WantedOccurrence] = []
         self._preview_url: str | None = None
+        self._preview_token = 0
         self._playing_path: str | None = None
         self._applying_settings = False
         # Textual reports `is_mounted` as false while `on_mount` runs, so widget
@@ -1400,7 +1403,11 @@ class MainScreen(Screen):
         spinner = self.query_one("#searching", LoadingIndicator)
         spinner.display = True
         self.query_one("#tabs", TabbedContent).active = "search-pane"
-        self.preview_plan(url)
+        self._start_preview(url)
+
+    def _start_preview(self, url: str) -> None:
+        self._preview_token += 1
+        self.preview_plan(url, self._preview_token)
 
     def submit_url(self, input_widget: Input | None = None) -> None:
         """Queue a URL only after its preview was shown for that same URL."""
@@ -1420,15 +1427,17 @@ class MainScreen(Screen):
         spinner = self.query_one("#searching", LoadingIndicator)
         spinner.display = True
         self.query_one("#tabs", TabbedContent).active = "search-pane"
-        self.preview_plan(url)
+        self._start_preview(url)
 
     @work(thread=True, group="preview", exclusive=True)
-    def preview_plan(self, url: str) -> None:
+    def preview_plan(self, url: str, token: int | None = None) -> None:
+        if token is None:
+            token = self._preview_token
         try:
             result = collect([url], platforms=self._platforms)
         except Exception as error:  # noqa: BLE001 - reported in the UI
             self.post_message(
-                Previewed(url, [], [], [f"could not resolve: {error}"])
+                Previewed(url, [], [], [f"could not resolve: {error}"], token=token)
             )
             return
         occurrences: list[WantedOccurrence] = []
@@ -1473,7 +1482,7 @@ class MainScreen(Screen):
                 f"limit {cap}: previewing {len(occurrences)} of "
                 f"{collected} track(s)"
             )
-        self.post_message(Previewed(url, rows, occurrences, failures, note))
+        self.post_message(Previewed(url, rows, occurrences, failures, note, token=token))
 
     def _preview_acquisitions(
         self, occurrences: list[WantedOccurrence]
@@ -1550,6 +1559,8 @@ class MainScreen(Screen):
     @on(Previewed)
     def previewed(self, event: Previewed) -> None:
         if not self._alive():
+            return
+        if event.token != self._preview_token:
             return
         self.query_one("#searching", LoadingIndicator).display = False
         table = self.query_one("#results", DataTable)
