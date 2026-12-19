@@ -14,6 +14,7 @@ does not, the request simply goes out app-id-only and the server decides.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -611,7 +612,28 @@ class QobuzMetadata:
         status: int | None,
         detail: str,
     ) -> str:
-        reason = (detail or "").strip().splitlines()[0][:200]
+        text = (detail or "").strip()
+        candidate = text
+        prefix = re.match(r"^HTTP \d+:\s*(.*)$", candidate, re.S)
+        if prefix:
+            candidate = prefix.group(1).strip()
+        reason = ""
+        if candidate:
+            try:
+                payload = json.loads(candidate)
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict):
+                for key in ("message", "description", "error", "detail"):
+                    value = payload.get(key)
+                    if isinstance(value, dict):
+                        value = value.get("message") or value.get("description")
+                    if isinstance(value, str) and value.strip():
+                        reason = value.strip()
+                        break
+            if not reason:
+                reason = re.sub(r"\s+", " ", text)
+        reason = reason[:200]
         if status == 401:
             return (
                 "Qobuz metadata unavailable (HTTP 401) while reading"
