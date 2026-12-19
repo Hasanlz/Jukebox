@@ -145,3 +145,26 @@ def test_connection_snippet_supports_multi_endpoint_and_proxy_normalization(
     assert "QBITTORRENT OK" in output
 
 
+# -- issue 68: rerunning the wizard keeps limit/timeouts --------------------
+
+
+def test_load_settings_preserves_limit_and_qbittorrent_timeouts(wizard, monkeypatch, tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "settings.json").write_text(
+        json.dumps(
+            {
+                "download_dir": "/music",
+                "limit": 25,
+                "qbittorrent_stall_timeout": 60.0,
+                "qbittorrent_completion_timeout": 1200.0,
+            }
+        )
+    )
+    monkeypatch.setenv("QUAVER_CONFIG_DIR", str(config))
+    settings = wizard.load_settings()
+    assert settings["limit"] == 25
+    assert settings["qbittorrent_stall_timeout"] == 60.0
+    assert settings["qbittorrent_completion_timeout"] == 1200.0
+
+

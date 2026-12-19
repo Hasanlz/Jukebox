@@ -197,6 +197,7 @@ def load_settings() -> dict:
         "allow_lossy": False,
         "allow_better": False,
         "metadata_platform": "deezer",
+        "limit": 0,
         "indexer_url": "",
         "indexer_api_key": "",
         "indexer_categories": "3000,3010,3040",
@@ -207,6 +208,8 @@ def load_settings() -> dict:
         "qbittorrent_api_key": "",
         "qbittorrent_category": "",
         "qbittorrent_save_path": "",
+        "qbittorrent_stall_timeout": 300.0,
+        "qbittorrent_completion_timeout": 3600.0,
     }
     for key, value in data.items():
         if key in base:
