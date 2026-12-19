@@ -84,3 +84,64 @@ def test_wizard_check_exits_nonzero_when_health_check_fails(tmp_path):
     assert "no venv" in result.stdout
 
 
+# -- issue 67: live connection test uses torznab_from_url + proxy fix --------
+
+
+def test_connection_snippet_supports_multi_endpoint_and_proxy_normalization(
+    wizard, monkeypatch, capsys
+):
+    import jukebox.torrent as torrent
+    import quaver.net as quaver_net
+
+    calls = {}
+
+    class FakeIndexer:
+        def caps(self):
+            calls["caps"] = True
+
+        def close(self):
+            calls["closed"] = True
+
+    def fake_torznab(url, key, **kwargs):
+        calls["url"] = url
+        calls["key"] = key
+        calls["kwargs"] = kwargs
+        return FakeIndexer()
+
+    class FakeClient:
+        def __init__(self, config):
+            calls["config"] = config
+
+        def version(self):
+            return "5.0"
+
+        def close(self):
+            calls["client_closed"] = True
+
+    def fake_proxy():
+        calls["proxy"] = True
+
+    monkeypatch.setattr(torrent, "torznab_from_url", fake_torznab)
+    monkeypatch.setattr(torrent, "QBittorrentClient", FakeClient)
+    monkeypatch.setattr(quaver_net, "normalize_proxy_env", fake_proxy)
+    settings = {
+        "indexer_url": "http://127.0.0.1:9001/api\nhttp://127.0.0.1:9002/api",
+        "indexer_api_key": "KEY",
+        "indexer_categories": "3000,3010",
+        "indexer_timeout": 30,
+        "qbittorrent_url": "http://127.0.0.1:8080",
+        "qbittorrent_username": "user",
+        "qbittorrent_password": "pass",
+    }
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(settings)))
+    exec(compile(wizard._connection_snippet(), "<snippet>", "exec"), {"__name__": "__main__"})
+    assert calls["proxy"] is True
+    assert calls["url"] == settings["indexer_url"]
+    assert calls["key"] == "KEY"
+    assert calls["kwargs"]["categories"] == ("3000", "3010")
+    assert calls["caps"] and calls["closed"] and calls["client_closed"]
+    output = capsys.readouterr().out
+    assert "INDEXER OK" in output
+    assert "QBITTORRENT OK" in output
+
+

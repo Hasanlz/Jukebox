@@ -438,18 +438,20 @@ def _connection_snippet() -> str:
         """
         import json, sys
         settings = json.load(sys.stdin)
+        from quaver.net import normalize_proxy_env
         from jukebox.torrent import (
-            LiveTorznab,
             QBittorrentClient,
             QBittorrentConfig,
+            torznab_from_url,
         )
 
+        normalize_proxy_env()
         categories = tuple(
             part.strip()
             for part in settings.get("indexer_categories", "").split(",")
             if part.strip()
         )
-        indexer = LiveTorznab(
+        indexer = torznab_from_url(
             settings["indexer_url"],
             settings.get("indexer_api_key", ""),
             categories=categories or ("3000", "3010", "3040"),
