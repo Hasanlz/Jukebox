@@ -430,3 +430,45 @@ def test_the_search_asks_for_the_artist_and_track_by_name():
     query = seen[0].params["q"]
     assert 'artist:"Linkin Park"' in query
     assert 'track:"In the End"' in query
+
+
+@pytest.mark.parametrize(
+    "album",
+    ("Discovery", "Undercover", "Recovered", "Covered"),
+)
+def test_markers_are_matched_as_whole_words_not_substrings(album):
+    # "cover" is a substring of ordinary album titles; only a standalone
+    # marker word means a cover/tribute/karaoke release.
+    client = client_for(
+        {
+            "data": [
+                row(
+                    "Harder, Better, Faster, Stronger",
+                    "Daft Punk",
+                    album,
+                    duration=224,
+                )
+            ]
+        }
+    )
+    wanted = occurrence(
+        title="Harder, Better, Faster, Stronger",
+        artist="Daft Punk",
+        duration=224,
+    )
+
+    result = enrich_occurrences([wanted], client=client)
+
+    assert result[0].track.album == album
+
+
+def test_whole_word_markers_are_still_rejected():
+    client = client_for(
+        {
+            "data": [
+                row("In the End", "Linkin Park", "Cover Versions"),
+            ]
+        }
+    )
+    result = enrich_occurrences([occurrence()], client=client)
+    assert result[0].track.album is None

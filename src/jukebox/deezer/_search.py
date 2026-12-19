@@ -59,6 +59,11 @@ _NOT_ORIGINAL = (
 )
 
 _LIVE_WORD = re.compile(r"(?i)\blive\b")
+_NOT_ORIGINAL_RE = re.compile(
+    r"(?i)\b(?:"
+    + "|".join(re.escape(marker) for marker in _NOT_ORIGINAL)
+    + r")\b"
+)
 
 
 def _is_live_variant(wanted_title: str | None, row_title: object) -> bool:
@@ -309,7 +314,7 @@ class DeezerAlbumLookup:
             album_title = str(album.get("title", "")).strip()
             if not album_title:
                 continue
-            if any(marker in album_title.casefold() for marker in _NOT_ORIGINAL):
+            if _NOT_ORIGINAL_RE.search(album_title):
                 continue
             score = self._score_row(track, row)
             if score is None:
@@ -367,7 +372,7 @@ def enrich_occurrences(
             if track is occurrence.track:
                 enriched.append(occurrence)
             else:
-                enriched.append(replace(occurrence, track=track))
+                enriched.append(replace(occurrence, track=track).grouped())
         return enriched
     finally:
         lookup.close()
