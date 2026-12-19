@@ -731,6 +731,16 @@ class AcquisitionRunner:
             release=release,
             message="reattached to existing torrent",
         )
+        if release is not None:
+            # CLI renders ``message`` only when release is None; keep the
+            # human-readable reattach notice without dropping the release
+            # from progress consumers that use it.
+            self._emit(
+                "selected",
+                acquisition=acquisition,
+                release=None,
+                message="reattached to existing torrent",
+            )
         self._emit_downloading(acquisition, record.info_hash, release)
 
         failure: str | None = None
