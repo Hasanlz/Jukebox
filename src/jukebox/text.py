@@ -83,13 +83,12 @@ def normalize(text: str | None) -> str:
         "NFKD", text.casefold().replace("&", " and ")
     )
     stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    latin = re.sub(r"[^a-z0-9]+", " ", stripped).strip()
-    if latin:
-        return latin
-    # Non-Latin scripts (Persian, Arabic, CJK, ...) survive NFKD untouched;
-    # keep their letters and digits so such titles stay comparable instead
-    # of collapsing to an empty string that would match every other title.
-    return re.sub(r"[^\w]+", " ", stripped).strip().replace("_", " ").strip()
+    # Keep letters and digits from every script, not only ASCII.  Deciding
+    # by whether an ASCII-only projection is empty used to throw away whole
+    # non-Latin titles as soon as they carried a digit ("東京 2020" became
+    # "2020" and matched every other year-bearing foreign title).
+    normalized = "".join(ch if ch.isalnum() else " " for ch in stripped)
+    return re.sub(r"\s+", " ", normalized).strip()
 
 
 def clean_title(title: str) -> str:
