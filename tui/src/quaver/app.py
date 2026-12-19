@@ -629,13 +629,41 @@ class MainScreen(Screen):
 
     def apply_settings(self, settings: Settings) -> None:
         previous = self._services
+        old_root = self._root
+        old_db = self._db_path
+        new_root = Path(settings.download_dir).expanduser()
+        root_changed = new_root != old_root
+        # A database that still lives at the default root/.queue.sqlite3
+        # follows the library; an explicit --db path stays put.
+        db_follows_root = old_db == old_root / ".queue.sqlite3"
         self._settings = settings
         self._services = self._services_factory(settings)
+        previous_closed = False
+        if root_changed:
+            if self._worker is not None:
+                self._stop_worker()
+            # The worker is stopped (or was absent), so the old bundle can be
+            # retired before a fresh worker starts on the new queue path.
+            self._close_previous(previous)
+            previous_closed = True
+            new_root.mkdir(parents=True, exist_ok=True)
+            self._root = new_root
+            if db_follows_root:
+                new_db = new_root / ".queue.sqlite3"
+                self._holds.close()
+                self._migrate_queue_db(old_db, new_db)
+                self._db_path = new_db
+                self._holds = Holds(new_db)
+            self._load_queue()
+            self._update_counts()
+            self.log_line(f"library: {self._root}")
         if self._services.indexer is None or self._services.client is None:
             # Do not leave a worker polling an incomplete bundle.  Stop it so
             # nothing is still using the previous clients, then retire them.
-            self._stop_worker()
-            self._close_previous(previous)
+            if self._worker is not None:
+                self._stop_worker()
+            if not previous_closed:
+                self._close_previous(previous)
             self.log_line(
                 "services incomplete — queue paused until Settings is filled in",
                 error=True,
@@ -646,7 +674,8 @@ class MainScreen(Screen):
             self._worker.reconfigure(self._services)
         else:
             self._start_worker()
-            self._close_previous(previous)
+            if not previous_closed:
+                self._close_previous(previous)
         self._applying_settings = True
         try:
             self.query_one("#quality", Select).value = settings.quality
@@ -654,6 +683,29 @@ class MainScreen(Screen):
         finally:
             self._applying_settings = False
         self.log_line("settings saved")
+
+    def _migrate_queue_db(self, old_db: Path, new_db: Path) -> None:
+        """Move the default queue database to the new library root."""
+        if old_db == new_db:
+            return
+        new_db.parent.mkdir(parents=True, exist_ok=True)
+        if not old_db.exists():
+            return
+        if new_db.exists():
+            self.log_line(
+                f"queue already exists at {new_db} — keeping it;"
+                f" previous queue left at {old_db}",
+                error=True,
+            )
+            return
+        old_db.replace(new_db)
+        for suffix in ("-wal", "-shm", "-journal"):
+            old_sidecar = Path(f"{old_db}{suffix}")
+            if old_sidecar.exists():
+                try:
+                    old_sidecar.replace(Path(f"{new_db}{suffix}"))
+                except OSError:
+                    pass
 
     def _close_previous(self, previous: WorkerServices | None) -> None:
         """Close a bundle the UI replaced while no worker owns it any more."""
