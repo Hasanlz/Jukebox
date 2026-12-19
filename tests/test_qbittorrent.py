@@ -37,7 +37,7 @@ from jukebox.torrent import (
     map_torrent_state,
     normalize_info_hash,
 )
-from jukebox.torrent._qbittorrent import _torrent_name
+from jukebox.torrent._qbittorrent import _choose_new_torrent, _torrent_name
 
 PASSWORD = "correct-horse-battery-staple"
 SESSION_TOKEN = "sid-secret-token-1"
@@ -829,6 +829,35 @@ def test_info_hash_from_magnet_accepts_hex_and_base32():
 )
 def test_normalize_info_hash_rejects_non_hex_and_non_base32_values(bad_hash):
     assert normalize_info_hash(bad_hash) is None
+
+
+def test_choose_new_torrent_does_not_adopt_an_unrelated_single_candidate():
+    unrelated = {
+        "name": "Other Artist - Other Album",
+        "hash": "b" * 40,
+        "added_on": 100,
+    }
+
+    assert (
+        _choose_new_torrent(
+            [unrelated], "artist me album mine", "My Album"
+        )
+        is None
+    )
+
+
+def test_choose_new_torrent_still_matches_a_known_name():
+    matching = {"name": "My Album", "hash": "a" * 40, "added_on": 100}
+
+    assert (
+        _choose_new_torrent([matching], "my album", "My Album") is matching
+    )
+
+
+def test_choose_new_torrent_single_candidate_fallback_only_without_a_name():
+    only = {"name": "Whatever", "hash": "c" * 40, "added_on": 100}
+
+    assert _choose_new_torrent([only], None, None) is only
 
 
 def test_info_hash_from_torrent_is_sha1_of_the_info_dictionary():

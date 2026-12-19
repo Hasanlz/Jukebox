@@ -1582,6 +1582,10 @@ def _choose_new_torrent(
         ]
         if folded:
             return folded[0]
+        # A name is known and nothing matched it: never adopt the only
+        # recently-added torrent just because it is alone.  It may belong to
+        # a concurrent acquisition or an external qBittorrent user.
+        return None
     if len(ordered) == 1:
         return ordered[0]
     return None
