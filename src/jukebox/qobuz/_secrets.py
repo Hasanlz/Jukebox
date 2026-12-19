@@ -1,8 +1,14 @@
 import base64
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
+
+#: The public catalogue page and its script bundle must stay on this origin;
+#: a cross-origin script URL or redirect would escape the trust boundary.
+_OPEN_HOST = "open.qobuz.com"
+_OPEN_ORIGIN = f"https://{_OPEN_HOST}"
+_MAX_BUNDLE_REDIRECTS = 5
 
 _BUNDLE_RE = re.compile(
     r'<script src="(/resources/\d+\.\d+\.\d+-[a-z]\d{3}/bundle\.js)"></script>'
@@ -99,6 +105,37 @@ def fetch_app_credentials(
     return _parse_web_bundle(bundle)
 
 
+def _validate_bundle_url(url: str) -> str:
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != _OPEN_HOST
+        or parts.username is not None
+        or parts.password is not None
+        or parts.port not in (None, 443)
+    ):
+        raise RuntimeError(
+            f"refusing Qobuz bundle URL outside {_OPEN_ORIGIN}: {url}"
+        )
+    return url
+
+
+def _fetch_bundle(client: httpx.Client, bundle_url: str) -> httpx.Response:
+    current = _validate_bundle_url(bundle_url)
+    for _ in range(_MAX_BUNDLE_REDIRECTS + 1):
+        response = client.get(current, follow_redirects=False)
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = response.headers.get("location")
+            if not location:
+                response.raise_for_status()
+                raise RuntimeError("Qobuz bundle redirect has no Location")
+            current = _validate_bundle_url(urljoin(current, location))
+            continue
+        response.raise_for_status()
+        return response
+    raise RuntimeError("too many redirects while fetching Qobuz bundle")
+
+
 def fetch_public_credentials(
     client: httpx.Client | None = None,
 ) -> tuple[str, str, str]:
@@ -114,18 +151,17 @@ def fetch_public_credentials(
     owned = client is None
     client = client or httpx.Client(follow_redirects=True)
     try:
-        page = client.get("https://open.qobuz.com/")
+        page = client.get(f"{_OPEN_ORIGIN}/")
         page.raise_for_status()
         script_match = _OPEN_SCRIPT_RE.search(page.text)
         if script_match is None:
             raise RuntimeError(
                 "could not find main.js on open.qobuz.com"
             )
-        bundle_url = urljoin(
-            "https://open.qobuz.com/", script_match.group("script")
+        bundle_url = _validate_bundle_url(
+            urljoin(f"{_OPEN_ORIGIN}/", script_match.group("script"))
         )
-        response = client.get(bundle_url)
-        response.raise_for_status()
+        response = _fetch_bundle(client, bundle_url)
         bundle = response.text
     finally:
         if owned:
