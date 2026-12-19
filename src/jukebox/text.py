@@ -20,14 +20,15 @@ DURATION_CLOSE = 5
 # Remastered Version" can match "Hey You".
 _BRACKET_NOISE = re.compile(
     r"[([{][^)\]}]*"
-    r"(?:remaster|reissue|deluxe|anniversar|expanded|edition|explicit"
-    r"|mono|stereo|version|edit|session|reimagin|from the)"
+    r"\b(?:remaster\w*|reissue\w*|deluxe|anniversar\w*|expanded|edition"
+    r"|explicit|mono|stereo|version|edit(?:ed)?|session|reimagin\w*|from the)\b"
     r"[^)\]}]*[)\]}]",
     re.IGNORECASE,
 )
 _TAIL_NOISE = re.compile(
     r"\s+-\s+[^-]*"
-    r"(?:remaster|reissue|edition|version|edit|session|reimagin|from the)"
+    r"\b(?:remaster\w*|reissue\w*|edition|version|edit(?:ed)?|session"
+    r"|reimagin\w*|from the)\b"
     r"[^-]*$",
     re.IGNORECASE,
 )
@@ -44,8 +45,8 @@ _FEAT_NOISE = re.compile(
 # album matching everywhere.
 _ALBUM_NOISE = re.compile(
     r"[([{][^)\]}]*"
-    r"(?:original motion picture|motion picture|soundtrack|ost\b"
-    r"|hi[\s-]?res|high[\s-]+resolution)"
+    r"\b(?:original motion picture|motion picture|soundtrack|ost"
+    r"|hi[\s._-]?res(?:olution)?|high[\s._-]+resolution)\b"
     r"[^)\]}]*[)\]}]",
     re.IGNORECASE,
 )
