@@ -10,8 +10,8 @@ This module fills the missing album metadata (album, album artist, year,
 track number, disc number, cover) using the same public Deezer search and
 album endpoints the metadata adapter already talks to: no ARL, no login, no
 media URLs.  It is deliberately best-effort: a transport or parse failure
-leaves the track exactly as it was, and after the first failure the whole run
-stops asking instead of waiting out one timeout per track.
+leaves the track exactly as it was, and after the first transport failure the
+whole run stops asking instead of waiting out one timeout per track.
 """
 
 from __future__ import annotations
@@ -199,7 +199,8 @@ class DeezerAlbumLookup:
             log.debug("deezer album lookup disabled: %s", error)
             return None
         if response.status_code != 200:
-            self._disabled = True
+            # A specific album or request may be missing/forbidden/throttled;
+            # that says nothing about the remaining tracks in this run.
             return None
         try:
             return response.json()
