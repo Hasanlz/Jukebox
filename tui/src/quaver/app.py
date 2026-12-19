@@ -11,7 +11,6 @@ that the importer (or an earlier release) already put on disk.
 
 from __future__ import annotations
 
-import os
 import signal
 import threading
 import tempfile
@@ -85,7 +84,6 @@ from .net import normalize_proxy_env
 from .player import detect_player
 from .settings import (
     Settings,
-    config_dir,
     indexer_categories,
     load as load_settings,
     save as save_settings,
@@ -1813,7 +1811,6 @@ Screen {
         self._main: MainScreen | None = None
         self._root: Path | None = None
         self._exiting = threading.Event()
-        self._debug_keys = os.environ.get("QUAVER_DEBUG_KEYS") == "1"
 
     # -- services --------------------------------------------------------
 
@@ -1899,27 +1896,6 @@ Screen {
         )
 
     # -- lifecycle -------------------------------------------------------
-
-    async def on_event(self, event: events.Event) -> None:
-        if getattr(self, "_debug_keys", False) and isinstance(
-            event, (events.Key, events.Paste)
-        ):
-            try:
-                directory = config_dir()
-                directory.mkdir(parents=True, exist_ok=True)
-                with open(directory / "keys.log", "a") as handle:
-                    if isinstance(event, events.Key):
-                        handle.write(
-                            f"key={event.key!r} char={event.character!r}\n"
-                        )
-                    else:
-                        handle.write(
-                            f"paste len={len(event.text)}"
-                            f" text={event.text[:60]!r}\n"
-                        )
-            except OSError:
-                pass
-        await super().on_event(event)
 
     def on_mount(self) -> None:
         self.set_interval(0.5, self._tick)
