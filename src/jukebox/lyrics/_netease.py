@@ -1,25 +1,16 @@
-import difflib
-import re
-import unicodedata
-
 import httpx
 
 from jukebox.domain import Track
 from jukebox.lyrics._interface import LyricsSource
+from jukebox.text import normalize, similarity
 
 _SEARCH = "https://music.163.com/api/search/get"
 _LYRIC = "https://music.163.com/api/song/lyric"
 _DURATION_TOLERANCE = 5
 
 
-def _normalize(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.casefold())
-    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
-    return re.sub(r"[^a-z0-9]+", " ", stripped).strip()
-
-
-def _similarity(left: str, right: str) -> float:
-    return difflib.SequenceMatcher(None, _normalize(left), _normalize(right)).ratio()
+_normalize = normalize
+_similarity = similarity
 
 
 def _duration_score(want: int | None, got: float) -> float:

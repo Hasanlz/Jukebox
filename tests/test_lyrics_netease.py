@@ -138,3 +138,42 @@ def test_fallback_survives_unreachable_source():
             return "recovered"
 
     assert FallbackLyrics(Down(), Up()).lrc(TRACK) == "recovered"
+
+
+def test_similarity_does_not_treat_different_non_latin_titles_as_identical():
+    from jukebox.lyrics._netease import _similarity
+
+    assert _similarity("東京 2020", "大阪 2020") < 1.0
+    assert _similarity("سلام", "آهنگ دیگر") < 1.0
+    assert _similarity("Привет мир", "Другая песня") < 1.0
+    assert _similarity("", "") == 0.0
+
+
+def test_unrelated_non_latin_candidate_is_rejected(monkeypatch):
+    payload = {
+        "result": {
+            "songs": [
+                {
+                    "id": 9,
+                    "name": "آهنگ دیگر",
+                    "duration": 200000,
+                    "artists": [{"name": "خواننده دیگر"}],
+                }
+            ]
+        }
+    }
+
+    def fake_post(url, data=None):
+        if url == "https://music.163.com/api/search/get":
+            return _FakeResponse(200, payload)
+        return _FakeResponse(200, {"lrc": {"lyric": "[00:00.00]wrong lyrics"}})
+
+    monkeypatch.setattr(httpx.Client, "post", staticmethod(fake_post))
+    track = Track(
+        id="t2",
+        title="سلام",
+        artist="خواننده",
+        duration_seconds=200,
+    )
+
+    assert netease(None).lrc(track) is None
