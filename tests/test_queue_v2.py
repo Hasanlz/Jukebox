@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from jukebox.domain import Quality, Release, Track
-from jukebox.queue import InMemoryQueue, SqliteQueue
+from jukebox.queue import InMemoryQueue, SqliteQueue, retry_occurrences
 from jukebox.queue._model import (
     Acquisition,
     Candidate,
@@ -571,3 +571,60 @@ def test_old_v2_database_gains_alternate_albums_column(tmp_path):
         assert queue.acquisition("a1").alternate_albums == ("Comp",)
     finally:
         queue.close()
+
+
+def test_readding_failed_occurrence_clears_exhausted_candidates(queue):
+    occurrence = album_track()
+    queue.add_occurrences([occurrence])
+    dead = Release(title="dead", info_hash="a" * 40)
+    queue.set_occurrence_status(
+        occurrence.key, State.FAILED, reason="download failed"
+    )
+    queue.set_acquisition_state(
+        occurrence.acquisition_id, State.FAILED, reason="download failed"
+    )
+    queue.select_release(occurrence.acquisition_id, dead)
+    queue.add_candidate(
+        Candidate(
+            acquisition_id=occurrence.acquisition_id,
+            release=dead,
+            reason="download failed",
+            attempts=2,
+        )
+    )
+
+    report = queue.add_occurrences([occurrence])
+
+    assert [row.key for row in report.added] == [occurrence.key]
+    row = queue.occurrence(occurrence.key)
+    assert row.status is State.PENDING and row.reason is None
+    acquisition = queue.acquisition(occurrence.acquisition_id)
+    assert acquisition.state is State.PENDING
+    assert acquisition.reason is None
+    assert acquisition.selected is None
+    assert queue.candidates(occurrence.acquisition_id) == []
+
+
+def test_retry_occurrences_requeues_failed_and_clears_candidates(queue):
+    occurrence = album_track()
+    queue.add_occurrences([occurrence])
+    dead = Release(title="dead", info_hash="a" * 40)
+    queue.set_occurrence_status(occurrence.key, State.UNMATCHED, reason="no release")
+    queue.set_acquisition_state(occurrence.acquisition_id, State.UNMATCHED)
+    queue.select_release(occurrence.acquisition_id, dead)
+    queue.add_candidate(
+        Candidate(
+            acquisition_id=occurrence.acquisition_id,
+            release=dead,
+            reason="no release",
+            attempts=2,
+        )
+    )
+
+    assert retry_occurrences(queue, [occurrence.key]) == 1
+
+    row = queue.occurrence(occurrence.key)
+    assert row.status is State.PENDING and row.reason is None
+    assert queue.acquisition(occurrence.acquisition_id).state is State.PENDING
+    assert queue.acquisition(occurrence.acquisition_id).selected is None
+    assert queue.candidates(occurrence.acquisition_id) == []

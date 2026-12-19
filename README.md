@@ -137,7 +137,7 @@ jukebox --dir ~/Music
 |---|---|---|
 | `--dir` | `.` | Library directory; the queue database lives here too |
 | `--db` | `<dir>/.queue.sqlite3` | Queue database path |
-| `--dir-template` | *dynamic* | Directory layout: `{artist}`, `{album}`, `{collection}`, `{title}`, `{tracknumber}`, `{disc}`, `{year}`. Empty means album/playlist name, and a single track goes straight into `--dir` |
+| `--dir-template` | *dynamic* | Directory layout: `{artist}`, `{album}`, `{collection}`, `{title}`, `{tracknumber}`, `{disc}`, `{year}`. Empty means album/playlist name, and a single track goes straight into `--dir`; relative only (no absolute paths or `..` components) |
 | `--file-template` | `{tracknumber}. {title} - {artist}` | Filename pattern; must not contain path separators |
 | `--quality` | `hires` | Quality **ceiling**: `cd`, `hires96` or `hires` |
 | `--allow-lossy` | off | Permit an MP3 release when no lossless release exists |
@@ -150,6 +150,7 @@ jukebox --dir ~/Music
 | `--dry-run` | off | Resolve metadata, search, and print the selected release and every rejection reason. Adds no torrent, writes no file, needs no qBittorrent |
 | `--no-lyrics` | off | Do not save `.lrc` lyric files |
 | `--no-enrich` | off | Do not fill album metadata missing from a playlist with Deezer's public search |
+| `--retry-failed` / `--reset-attempts` | off | Re-queue failed/unmatched rows and clear exhausted candidate attempts before planning |
 | `--verbose` | off | Print rejected candidates and debug logging to stderr |
 | `--version` | — | Print the installed jukebox version and exit |
 
@@ -237,7 +238,11 @@ State lives in `.queue.sqlite3` inside `--dir`:
   active torrent by its info hash; it does not re-add it.
 - Running with **no URLs** drains pending/failed acquisitions from the queue.
 - A failed torrent does not fail the acquisition while another candidate
-  remains.
+  remains. Releases that used up their candidate attempts stay exhausted on a
+  plain resume, so a transient stall is not retried forever.
+- Re-submitting a URL or passing `--retry-failed` (alias
+  `--reset-attempts`) clears the acquisition's exhausted candidates and moves
+  failed/unmatched rows back to pending so those releases are tried again.
 - Five consecutive hard failures stop the run (circuit breaker) and leave the
   queue intact.
 - `--limit` defers the remaining tracks; a later run continues with them.

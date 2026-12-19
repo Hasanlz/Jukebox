@@ -48,7 +48,7 @@ from jukebox.intake import (
 from jukebox.lyrics import FallbackLyrics, LrcLib, NetEase
 from jukebox.naming import Naming
 from jukebox.qobuz.metadata import QobuzMetadata
-from jukebox.queue import SqliteQueue
+from jukebox.queue import SqliteQueue, retry_occurrences
 from jukebox.queue._model import OccurrenceKind, State, WantedOccurrence
 from jukebox.spotify.factory import make_spotify
 from jukebox.tidal.metadata import TidalMetadata
@@ -914,6 +914,16 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--retry-failed",
+        "--reset-attempts",
+        dest="retry_failed",
+        action="store_true",
+        help=(
+            "re-queue failed/unmatched rows and clear exhausted candidate"
+            " attempts before planning"
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="print rejected candidates and debug logging to stderr",
@@ -1148,6 +1158,11 @@ def main(argv: list[str] | None = None) -> int:
 
         db_path = Path(args.db) if args.db else root / ".queue.sqlite3"
         queue = SqliteQueue(db_path)
+
+        if args.retry_failed:
+            retried = retry_occurrences(queue)
+            if retried:
+                reporter.out(f"retry: re-queued {retried} track(s)")
 
         if args.urls:
             _enqueue(queue, result, reporter, enrich=not args.no_enrich)

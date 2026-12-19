@@ -20,7 +20,7 @@ from jukebox.deezer._search import enrich_occurrences as deezer_enrich_occurrenc
 from jukebox.domain import Album, Playlist, Quality, Release, Track
 from jukebox.intake import AlbumTracks, FakePlatform, IntakeItem
 from jukebox.queue import SqliteQueue
-from jukebox.queue._model import OccurrenceKind, WantedOccurrence
+from jukebox.queue._model import Candidate, OccurrenceKind, State, WantedOccurrence
 from jukebox.torrent import (
     ImportedTrack,
     ImportResult,
@@ -1313,6 +1313,125 @@ def test_resume_does_not_re_enrich_completed_rows(tmp_path, monkeypatch):
         reopened.close()
     assert untouched.track == complete_track
     assert untouched.status.value == "complete"
+
+
+def test_retry_failed_flag_requeues_and_clears_exhausted_candidates(
+    tmp_path, monkeypatch, capsys
+):
+    configure_env(monkeypatch)
+    db = tmp_path / "q.sqlite3"
+    queue = SqliteQueue(db)
+    occurrence = WantedOccurrence.direct(track("t1", title="Song"))
+    queue.add_occurrences([occurrence])
+    dead = release("Artist - Song (2020) [FLAC 16/44.1]")
+    queue.set_occurrence_status(
+        occurrence.key, State.FAILED, reason="download failed"
+    )
+    queue.set_acquisition_state(
+        occurrence.acquisition_id, State.FAILED, reason="download failed"
+    )
+    queue.select_release(occurrence.acquisition_id, dead)
+    queue.add_candidate(
+        Candidate(
+            acquisition_id=occurrence.acquisition_id,
+            release=dead,
+            reason="download failed",
+            attempts=2,
+        )
+    )
+    queue.close()
+    wire(
+        monkeypatch,
+        platform=FakePlatform("spotify"),
+        indexer=FakeIndexer(),
+        client=FakeClient(),
+    )
+
+    code = cli.main(
+        [
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(db),
+            "--quality",
+            "cd",
+            "--limit",
+            "0",
+            "--retry-failed",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "retry: re-queued 1 track(s)" in captured.out
+    reopened = SqliteQueue(db)
+    try:
+        row = reopened.occurrence(occurrence.key)
+        acquisition = reopened.acquisition(occurrence.acquisition_id)
+        assert row.status is State.PENDING and row.reason is None
+        assert acquisition.state is State.PENDING
+        assert acquisition.reason is None
+        assert acquisition.selected is None
+        assert reopened.candidates(occurrence.acquisition_id) == []
+    finally:
+        reopened.close()
+
+
+def test_resubmitting_url_clears_exhausted_candidates(
+    tmp_path, monkeypatch
+):
+    configure_env(monkeypatch)
+    db = tmp_path / "q.sqlite3"
+    native = "4uLU6hMCjMI75M1A2tKUQC"
+    queue = SqliteQueue(db)
+    occurrence = WantedOccurrence.direct(track(native, title="Single"))
+    queue.add_occurrences([occurrence])
+    dead = release("Artist - Single (2020) [FLAC 16/44.1]")
+    queue.set_occurrence_status(
+        occurrence.key, State.FAILED, reason="download failed"
+    )
+    queue.set_acquisition_state(
+        occurrence.acquisition_id, State.FAILED, reason="download failed"
+    )
+    queue.select_release(occurrence.acquisition_id, dead)
+    queue.add_candidate(
+        Candidate(
+            acquisition_id=occurrence.acquisition_id,
+            release=dead,
+            reason="download failed",
+            attempts=2,
+        )
+    )
+    queue.close()
+    wire(
+        monkeypatch,
+        platform=spotify_track_platform(),
+        indexer=FakeIndexer(),
+        client=FakeClient(),
+    )
+
+    code = cli.main(
+        [
+            SPOTIFY_TRACK,
+            "--dir",
+            str(tmp_path),
+            "--db",
+            str(db),
+            "--quality",
+            "cd",
+            "--limit",
+            "0",
+        ]
+    )
+
+    assert code == 0
+    reopened = SqliteQueue(db)
+    try:
+        row = reopened.occurrence(occurrence.key)
+        assert row.status is State.PENDING and row.reason is None
+        assert reopened.candidates(occurrence.acquisition_id) == []
+    finally:
+        reopened.close()
 
 
 def test_metadata_failure_is_visible_and_not_a_crash(

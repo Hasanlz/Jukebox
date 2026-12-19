@@ -193,6 +193,43 @@ class Queue(ABC):
     def remove_torrent(self, info_hash: str) -> None: ...
 
 
+def retry_occurrences(
+    queue: Queue, keys: Iterable[str] | None = None
+) -> int:
+    """Move failed/unmatched rows back to pending and clear exhausted candidates.
+
+    Candidate attempt counts are persisted so transient torrent failures are
+    not retried forever on an ordinary resume.  An explicit retry (the TUI
+    action or the CLI ``--retry-failed`` flag) means the user wants those
+    releases tried again, so the acquisition's stale candidates and selected
+    release are cleared as well.
+    """
+
+    rows = queue.occurrences()
+    wanted = set(keys) if keys is not None else None
+    count = 0
+    touched: set[str] = set()
+    for occurrence in rows:
+        if occurrence.status not in (State.FAILED, State.UNMATCHED):
+            continue
+        if wanted is not None and occurrence.key not in wanted:
+            continue
+        queue.set_occurrence_status(occurrence.key, State.PENDING, reason=None)
+        if occurrence.acquisition_id:
+            touched.add(occurrence.acquisition_id)
+        count += 1
+    for acquisition_id in touched:
+        try:
+            queue.set_acquisition_state(
+                acquisition_id, State.PENDING, reason=None
+            )
+            queue.clear_candidates(acquisition_id)
+            queue.select_release(acquisition_id, None)
+        except KeyError:
+            pass
+    return count
+
+
 def _track_from_dict(payload: dict[str, Any]) -> Track:
     payload = dict(payload)
     payload["alternate_albums"] = tuple(payload.get("alternate_albums") or ())
@@ -326,6 +363,16 @@ class InMemoryQueue(Queue):
                     reason=None,
                     satisfied_by=None,
                 )
+                if existing.acquisition_id:
+                    prior = self._acquisitions.get(existing.acquisition_id)
+                    if prior is not None:
+                        self._acquisitions[existing.acquisition_id] = replace(
+                            prior,
+                            state=State.PENDING,
+                            selected=None,
+                            reason=None,
+                        )
+                    self.clear_candidates(existing.acquisition_id)
             self._occurrences[occurrence.key] = occurrence
             added.append(occurrence)
         return OccurrenceReport(added=added, skipped=skipped)
@@ -736,6 +783,24 @@ class SqliteQueue(Queue):
                 if existing is not None and existing.status in _ACTIVE_OR_DONE:
                     skipped.append(existing)
                     continue
+                if existing is not None:
+                    occurrence = replace(
+                        occurrence,
+                        status=State.PENDING,
+                        imported_path=None,
+                        reason=None,
+                        satisfied_by=None,
+                    )
+                    if existing.acquisition_id:
+                        self._db.execute(
+                            "UPDATE acquisitions SET state = ?, reason = NULL,"
+                            " selected_json = NULL WHERE id = ?",
+                            (State.PENDING.value, existing.acquisition_id),
+                        )
+                        self._db.execute(
+                            "DELETE FROM candidates WHERE acquisition_id = ?",
+                            (existing.acquisition_id,),
+                        )
                 self._insert_occurrence(occurrence)
                 added.append(occurrence)
         return OccurrenceReport(added=added, skipped=skipped)
