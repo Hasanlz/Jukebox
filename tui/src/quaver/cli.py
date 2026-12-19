@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from . import __version__
 from .net import normalize_proxy_env
 from .settings import Settings, load as load_settings
 
@@ -16,6 +17,11 @@ def main(argv: list[str] | None = None) -> int:
             "Terminal UI for the torrent acquisition backend.  Configure the"
             " Torznab indexer and qBittorrent in the service settings screen."
         ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"quaver {__version__}",
     )
     parser.add_argument(
         "directory",

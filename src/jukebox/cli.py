@@ -34,6 +34,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from jukebox import __version__
 from jukebox.domain import Quality, Release, Track
 from jukebox.deezer._metadata import DeezerMetadata
 from jukebox.deezer._search import enrich_occurrences, needs_enrichment
@@ -797,6 +798,11 @@ def _parser() -> argparse.ArgumentParser:
             " Qobuz, Deezer and Tidal URLs supply metadata only; nothing is"
             " streamed and no account, login or token is required."
         ),
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"jukebox {__version__}",
     )
     parser.add_argument(
         "urls",

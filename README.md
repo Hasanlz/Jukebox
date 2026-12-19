@@ -150,6 +150,7 @@ jukebox --dir ~/Music
 | `--no-lyrics` | off | Do not save `.lrc` lyric files |
 | `--no-enrich` | off | Do not fill album metadata missing from a playlist with Deezer's public search |
 | `--verbose` | off | Print rejected candidates and debug logging to stderr |
+| `--version` | — | Print the installed jukebox version and exit |
 
 `--max-parallel` controls how many acquisitions are in flight together. Each
 one searches, adds its own torrent, waits for completion and imports
