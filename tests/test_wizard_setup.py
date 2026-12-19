@@ -268,3 +268,29 @@ def test_summary_mentions_jukebox_and_optional_extras(wizard, monkeypatch, tmp_p
     assert "big-playlists" in output
 
 
+# -- issue 65: Windows bootstrap parser and single-candidate handling --------
+
+
+def test_bootstrap_ps1_has_valid_candidate_list_and_overwrite_guard():
+    text = (ROOT / "bootstrap.ps1").read_text()
+    assert "@('python',)" not in text
+    assert "if ($cand.Count -gt 1)" in text
+    assert "$cand[1..($cand.Length - 1)]" not in text
+    assert text.count("exists but is not a git checkout") >= 2
+    assert "Remove-Item $Dest -Recurse -Force" not in text
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed")
+def test_bootstrap_ps1_parses_in_powershell():
+    command = (
+        "$errs = $null; "
+        "[System.Management.Automation.Language.Parser]::ParseFile("
+        f"'{ROOT / 'bootstrap.ps1'}', [ref]$null, [ref]$errs) | Out-Null; "
+        "if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_ }; exit 1 }"
+    )
+    result = subprocess.run(
+        ["pwsh", "-NoProfile", "-Command", command],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr

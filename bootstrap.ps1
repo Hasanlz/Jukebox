@@ -21,12 +21,14 @@ Write-Host '  Quaver bootstrap' -ForegroundColor Bold
 
 # 1. Python 3.12+ — prefer the py launcher, fall back to python on PATH
 $Py = $null
-foreach ($cand in @(@('py', '-3.13'), @('py', '-3.12'), @('python',))) {
+foreach ($cand in @(@('py', '-3.13'), @('py', '-3.12'), @('python'))) {
+    $rest = @()
+    if ($cand.Count -gt 1) { $rest = @($cand[1..($cand.Count - 1)]) }
     try {
-        $probe = & $cand[0] @($cand[1..($cand.Length - 1)] | Where-Object { $_ }) `
+        $probe = & $cand[0] @rest `
             '-c' 'import sys; sys.exit(0 if sys.version_info >= (3,12) else 1)' 2>$null
         if ($LASTEXITCODE -eq 0) {
-            $Py = if ($cand.Count -gt 1) { , @($cand[0], $cand[1]) } else { , @($cand[0]) }
+            $Py = @($cand)
             break
         }
     } catch { }
@@ -38,7 +40,9 @@ Python 3.12+ not found. Install it first:
 (then re-run this command)
 "@
 }
-Good ("python: " + ((& $Py[0] @($Py[1..($Py.Length - 1)] | Where-Object { $_ }) '--version' 2>&1) -join ''))
+$pyRest = @()
+if ($Py.Count -gt 1) { $pyRest = @($Py[1..($Py.Count - 1)]) }
+Good ("python: " + ((& $Py[0] @pyRest '--version' 2>&1) -join ''))
 
 # 2. Get the repository — git if available, otherwise download the zipball
 if (Get-Command git -ErrorAction SilentlyContinue) {
@@ -64,7 +68,9 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
     Expand-Archive -Path $Zip -DestinationPath $Tmp -Force
     $Inner = Get-ChildItem $Tmp -Directory | Select-Object -First 1
     if (-not $Inner) { Fail 'zipball extraction failed' }
-    if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
+    if (Test-Path $Dest) {
+        Fail "$Dest exists but is not a git checkout — remove it or set QUAVER_HOME"
+    }
     Move-Item $Inner.FullName $Dest
     Remove-Item $Zip, $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -72,5 +78,7 @@ Good 'repository ready'
 
 # 3. The wizard does the rest: venv, pip installs, torrent service settings, PATH
 Write-Host ''
-& $Py[0] @($Py[1..($Py.Length - 1)] | Where-Object { $_ }) (Join-Path $Dest 'wizard.py') @args
+$wizArgs = @()
+if ($Py.Count -gt 1) { $wizArgs = @($Py[1..($Py.Count - 1)]) }
+& $Py[0] @wizArgs (Join-Path $Dest 'wizard.py') @args
 exit $LASTEXITCODE
