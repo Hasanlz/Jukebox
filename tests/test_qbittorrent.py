@@ -817,6 +817,20 @@ def test_info_hash_from_magnet_accepts_hex_and_base32():
     assert normalize_info_hash(base32_hash) == hex_hash
 
 
+@pytest.mark.parametrize(
+    "bad_hash",
+    [
+        "0x" + "0" * 38,
+        "0" * 38 + "__",
+        "g" * 40,
+        "0" * 32,
+        "8" * 32,
+    ],
+)
+def test_normalize_info_hash_rejects_non_hex_and_non_base32_values(bad_hash):
+    assert normalize_info_hash(bad_hash) is None
+
+
 def test_info_hash_from_torrent_is_sha1_of_the_info_dictionary():
     data = torrent_bytes("Album")
     expected = hashlib.sha1(

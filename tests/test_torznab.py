@@ -818,3 +818,68 @@ def test_pool_client_retry_after_is_capped_to_a_short_wait():
 
     assert attempts == 2
     assert sleeps == [2.0]
+
+
+# ---------------------------------------------------------------------------
+# Issue #87: malformed hashes and numeric attributes are rejected safely
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_hash",
+    [
+        "not-a-hash",
+        "z" * 40,
+        "0" * 32,
+        "0123456789abcdef0123456789abcdef0123456g",
+    ],
+)
+def test_invalid_infohash_attribute_falls_back_to_valid_magnet_hash(bad_hash):
+    body = f"""<rss version="2.0"
+        xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+      <item><title>Album</title>
+        <link>magnet:?xt=urn:btih:{HASH_A}&amp;dn=Album</link>
+        <torznab:attr name="category" value="3040" />
+        <torznab:attr name="infohash" value="{bad_hash}" />
+      </item>
+    </channel></rss>"""
+
+    release = parse_torznab(body)[0]
+
+    assert release.info_hash == HASH_A.lower()
+
+
+def test_invalid_infohash_without_a_magnet_becomes_none():
+    body = """<rss version="2.0"
+        xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+      <item><title>Album</title>
+        <link>https://indexer.example/download/1.torrent</link>
+        <torznab:attr name="category" value="3040" />
+        <torznab:attr name="infohash" value="not-a-hash" />
+      </item>
+    </channel></rss>"""
+
+    release = parse_torznab(body)[0]
+
+    assert release.info_hash is None
+    assert release.torrent_url == "https://indexer.example/download/1.torrent"
+
+
+def test_non_finite_numeric_attributes_do_not_raise():
+    body = """<rss version="2.0"
+        xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>
+      <item><title>Album</title>
+        <link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link>
+        <size>nan</size>
+        <torznab:attr name="category" value="3040" />
+        <torznab:attr name="size" value="inf" />
+        <torznab:attr name="seeders" value="-inf" />
+        <torznab:attr name="peers" value="nan" />
+      </item>
+    </channel></rss>"""
+
+    release = parse_torznab(body)[0]
+
+    assert release.size is None
+    assert release.seeders is None
+    assert release.peers is None

@@ -548,17 +548,18 @@ def _torrent_name(data: bytes) -> str | None:
 def _normalize_btih(value: str) -> str | None:
     value = value.strip()
     if len(value) == _INFO_HASH_HEX_LENGTH:
-        try:
-            int(value, 16)
-        except ValueError:
+        if not re.fullmatch(r"[0-9a-fA-F]{40}", value):
             return None
         return value.lower()
     if len(value) == _INFO_HASH_BASE32_LENGTH:
+        if not re.fullmatch(r"[A-Za-z2-7]{32}", value):
+            return None
         try:
             decoded = base64.b32decode(value.upper(), casefold=True)
         except (binascii.Error, ValueError):
             return None
-        return decoded.hex()
+        if len(decoded) == 20:
+            return decoded.hex()
     return None
 
 

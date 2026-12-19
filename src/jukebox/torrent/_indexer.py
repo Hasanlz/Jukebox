@@ -55,6 +55,7 @@ _SECRET_QUERY = re.compile(
     r"(?i)\b(apikey|api_key|passkey|pk)=([^&\s\"'<>]+)"
 )
 _HEX_HASH = re.compile(r"^[0-9a-fA-F]{40}$")
+_BASE32_HASH = re.compile(r"^[A-Za-z2-7]{32}$")
 
 
 class IndexerError(RuntimeError):
@@ -867,15 +868,19 @@ def _normalise_info_hash(value: str | None) -> str | None:
     token = value.strip()
     if token.casefold().startswith("urn:btih:"):
         token = token.split(":", 2)[2]
-    token = token.split("&", 1)[0]
-    if _HEX_HASH.match(token):
+    token = token.split("&", 1)[0].strip()
+    if not token:
+        return None
+    if _HEX_HASH.fullmatch(token):
         return token.casefold()
-    if len(token) == 32:
+    if _BASE32_HASH.fullmatch(token):
         try:
-            return base64.b32decode(token.upper()).hex()
+            decoded = base64.b32decode(token.upper())
         except (binascii.Error, ValueError):
-            return token.casefold()
-    return token.casefold() or None
+            return None
+        if len(decoded) == 20:
+            return decoded.hex()
+    return None
 
 
 def _info_hash_from_magnet(url: str | None) -> str | None:
@@ -904,7 +909,7 @@ def _as_int(value: str | None) -> int | None:
     except ValueError:
         try:
             number = int(float(text))
-        except ValueError:
+        except (ValueError, OverflowError):
             return None
     # Torznab uses negative values for "unknown"; do not turn them into zero.
     return number if number >= 0 else None
