@@ -238,9 +238,14 @@ class WantedOccurrence:
         )
 
     def grouped(self) -> "WantedOccurrence":
-        """Attach the deterministic acquisition id for this occurrence."""
-        key = self.album_group or self.key
-        return _replace(self, acquisition_id=acquisition_id(key))
+        """Attach the deterministic album group and acquisition id for this track.
+
+        Recomputing from ``self.track`` matters after enrichment changes the
+        track's album/artist metadata on an already-built occurrence.
+        """
+        group = grouping_key(self.track)
+        key = group or self.key
+        return _replace(self, album_group=group, acquisition_id=acquisition_id(key))
 
 
 @dataclass(frozen=True, slots=True)

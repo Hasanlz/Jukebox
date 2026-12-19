@@ -312,7 +312,9 @@ class InMemoryQueue(Queue):
         occurrence = self._occurrences.get(key)
         if occurrence is None:
             return
-        self._occurrences[key] = replace(occurrence, track=track)
+        updated = replace(occurrence, track=track).grouped()
+        self._occurrences[key] = updated
+        self._ensure_acquisition(updated)
 
     def complete_occurrence(
         self, key: str, imported_path: str, *, satisfied_by: str | None = None
@@ -701,11 +703,22 @@ class SqliteQueue(Queue):
                 )
 
     def set_occurrence_track(self, key: str, track: Track) -> None:
+        occurrence = self._occurrence(key)
+        if occurrence is None:
+            return
+        updated = replace(occurrence, track=track).grouped()
         with self._db:
             self._db.execute(
-                "UPDATE wanted SET track_json = ? WHERE key = ?",
-                (json.dumps(_track_to_dict(track)), key),
+                "UPDATE wanted SET track_json = ?, album_group = ?,"
+                " acquisition_id = ? WHERE key = ?",
+                (
+                    json.dumps(_track_to_dict(track)),
+                    updated.album_group,
+                    updated.acquisition_id,
+                    key,
+                ),
             )
+            self._insert_acquisition(Acquisition.for_occurrence(updated))
 
     def complete_occurrence(
         self, key: str, imported_path: str, *, satisfied_by: str | None = None

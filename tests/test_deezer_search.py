@@ -11,7 +11,8 @@ import pytest
 
 from jukebox.deezer._search import enrich_occurrences
 from jukebox.domain import Track
-from jukebox.queue._model import WantedOccurrence
+from jukebox.queue._model import WantedOccurrence, grouping_key
+from jukebox.torrent import AcquisitionPlan, plan
 
 
 def track(
@@ -25,9 +26,10 @@ def track(
     disc_number=None,
     cover_url=None,
     album_artist=None,
+    track_id="t1",
 ):
     return Track(
-        id="t1",
+        id=track_id,
         title=title,
         artist=artist,
         album=album,
@@ -35,7 +37,7 @@ def track(
         duration_seconds=duration,
         album_artist=album_artist,
         platform="spotify",
-        native_id="t1",
+        native_id=track_id,
         year=year,
         disc_number=disc_number,
         cover_url=cover_url,
@@ -84,6 +86,39 @@ def test_missing_album_is_filled_from_the_album_pack():
     assert result[0].track.year == 2000
     # The occurrence identity must not move: only the track gained fields.
     assert result[0].key == occurrence().key
+
+
+def test_enriched_playlist_entries_regroup_into_one_album_acquisition():
+    client = client_for(
+        {
+            "data": [
+                row("In the End", "Linkin Park", "Hybrid Theory"),
+            ]
+        }
+    )
+    first = WantedOccurrence.playlist_entry(
+        track(title="In the End", album=None, track_id="t1"),
+        playlist_native_id="p1",
+        ordinal=1,
+        playlist_title="Mix",
+    )
+    second = WantedOccurrence.playlist_entry(
+        track(title="In the End", album=None, track_id="t2"),
+        playlist_native_id="p1",
+        ordinal=2,
+        playlist_title="Mix",
+    )
+
+    enriched = enrich_occurrences([first, second], client=client)
+
+    assert [item.track.album for item in enriched] == ["Hybrid Theory", "Hybrid Theory"]
+    assert enriched[0].album_group == enriched[1].album_group == grouping_key(enriched[0].track)
+    assert enriched[0].acquisition_id == enriched[1].acquisition_id
+    plans = plan(enriched)
+    assert len(plans) == 1
+    assert isinstance(plans[0], AcquisitionPlan)
+    assert plans[0].kind == "album"
+    assert len(plans[0].occurrences) == 2
 
 
 def test_complete_track_is_never_looked_up():
@@ -472,3 +507,4 @@ def test_whole_word_markers_are_still_rejected():
     )
     result = enrich_occurrences([occurrence()], client=client)
     assert result[0].track.album is None
+

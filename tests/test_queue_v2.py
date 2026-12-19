@@ -364,3 +364,63 @@ def test_candidate_identity_does_not_use_the_ephemeral_download_token():
     assert release_identity(first) == release_identity(second) == "guid-1"
     hashed = Release(title="Album", guid="guid-1", info_hash="abc")
     assert release_identity(hashed) == "abc"
+
+
+def test_grouped_recomputes_from_the_current_track():
+    original = WantedOccurrence.playlist_entry(
+        track("t1", album=None), playlist_native_id="p1", ordinal=1
+    )
+    enriched_track = track("t1", album="Album", album_artist="Artist")
+    stale = type(original)(
+        **{
+            field: getattr(original, field)
+            for field in (
+                "key",
+                "kind",
+                "platform",
+                "native_id",
+                "collection",
+                "position",
+                "source_url",
+                "status",
+                "imported_path",
+                "reason",
+                "satisfied_by",
+            )
+        },
+        track=enriched_track,
+        album_group=None,
+        acquisition_id=original.acquisition_id,
+    )
+
+    grouped = stale.grouped()
+
+    assert grouped.album_group == grouping_key(enriched_track)
+    assert grouped.acquisition_id != original.acquisition_id
+
+
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_set_occurrence_track_recomputes_grouping_and_creates_acquisition(
+    kind, tmp_path
+):
+    queue = InMemoryQueue() if kind == "memory" else SqliteQueue(tmp_path / "q.db")
+    original_track = track("t1", album=None)
+    occurrence = WantedOccurrence.playlist_entry(
+        original_track, playlist_native_id="p1", ordinal=1
+    )
+    queue.add_occurrences([occurrence])
+    enriched_track = track(
+        "t1", album="Album", album_artist="Artist", track_number=2, disc_number=1
+    )
+
+    queue.set_occurrence_track(occurrence.key, enriched_track)
+
+    row = queue.occurrence(occurrence.key)
+    assert row.track == enriched_track
+    assert row.album_group == grouping_key(enriched_track)
+    assert row.acquisition_id == Acquisition.for_occurrence(row).id
+    acquisition = queue.acquisition(row.acquisition_id)
+    assert acquisition is not None
+    assert acquisition.kind == "album"
+    if hasattr(queue, "close"):
+        queue.close()
