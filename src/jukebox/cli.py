@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from jukebox import __version__
-from jukebox.domain import Quality, Release, Track
+from jukebox.domain import Quality, Release
 from jukebox.deezer._metadata import DeezerMetadata
 from jukebox.deezer._search import enrich_occurrences, needs_enrichment
 from jukebox.intake import (
@@ -49,14 +49,18 @@ from jukebox.lyrics import FallbackLyrics, LrcLib, NetEase
 from jukebox.naming import Naming
 from jukebox.qobuz.metadata import QobuzMetadata
 from jukebox.queue import SqliteQueue, retry_occurrences
-from jukebox.queue._model import OccurrenceKind, State, WantedOccurrence
+from jukebox.queue._model import (
+    Acquisition,
+    OccurrenceKind,
+    State,
+    WantedOccurrence,
+)
 from jukebox.spotify.factory import make_spotify
 from jukebox.tidal.metadata import TidalMetadata
 from jukebox.torrent import (
     DEFAULT_CATEGORIES,
     MAX_PARALLEL,
     AcquisitionRunner,
-    ImportedTrack,
     IndexerError,
     LibraryImporter,
     ProgressEvent,

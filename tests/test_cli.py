@@ -1832,3 +1832,13 @@ def test_doctor_without_qbittorrent_config_exits_2(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert code == 2
     assert "QBITTORRENT_URL" in captured.err
+
+
+def test_cli_annotations_resolve_at_runtime():
+    import typing
+
+    from jukebox import cli
+
+    hints = typing.get_type_hints(cli._uses_album_pack_for_one_track)
+    assert "acquisition" in hints
+    assert "release" in hints

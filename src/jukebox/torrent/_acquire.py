@@ -56,7 +56,6 @@ from jukebox.torrent._match import (
     REASON_NO_RELEASE,
     CandidateCache,
     Selection,
-    choose,
     search_queries,
 )
 from jukebox.torrent._planner import AcquisitionPlan, plan

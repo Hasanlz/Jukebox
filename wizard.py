@@ -500,8 +500,8 @@ def stage_global_command(venv: Path) -> None:
         if confirm("add this to your user PATH now"):
             if run(["powershell", "-NoProfile", "-Command",
                     "[Environment]::SetEnvironmentVariable("
-                    f"'PATH', [Environment]::GetEnvironmentVariable('PATH','User') "
-                    f"+ ';" + str(exes["quaver"].parent) + "', 'User')"]) == 0:
+                    "'PATH', [Environment]::GetEnvironmentVariable('PATH','User') "
+                    "+ ';" + str(exes["quaver"].parent) + "', 'User')"]) == 0:
                 good("added to user PATH — open a new terminal")
             else:
                 skipped.append("PATH registration (set it manually as shown above)")

@@ -6,7 +6,6 @@ Runs a parallel ffmpeg decode of the same source and samples RMS loudness
 
 from __future__ import annotations
 
-import math
 import re
 import shutil
 import subprocess

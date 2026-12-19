@@ -37,7 +37,6 @@ from jukebox.queue._model import (
     TorrentRecord,
     WantedOccurrence,
     release_from_dict,
-    release_identity,
     release_to_dict,
 )
 
