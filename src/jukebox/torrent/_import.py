@@ -1412,6 +1412,7 @@ class _Discovery:
             self.errors.append(f"unsafe archive: {path.name}: {error}")
             shutil.rmtree(destination, ignore_errors=True)
             return
+        self._split_cues(destination, origin=path)
         self._walk(destination, path, depth + 1)
 
     def _check_and_extract(

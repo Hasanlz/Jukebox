@@ -844,6 +844,42 @@ def test_cue_fallback_symlink_image_is_rejected(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None, reason="ffmpeg is needed to split a cue image"
+)
+def test_zipped_single_image_flac_with_a_cue_is_split_and_mapped(tmp_path):
+    # The same album.flac + album.cue layout works as a directory; a zip
+    # release must also split the image after extraction instead of failing
+    # with "unsupported cue".
+    staging = tmp_path / "staging"
+    image = _write_sine_flac(staging / "Album.flac")
+    cue = staging / "Album.cue"
+    cue.write_text(
+        _CUE_BODY.format(file_line='FILE "Album.flac" WAVE\n'),
+        encoding="utf-8",
+    )
+    archive = _write_zip(
+        tmp_path / "release.zip",
+        {
+            "Album.flac": image.read_bytes(),
+            "Album.cue": cue.read_bytes(),
+        },
+    )
+    wanted_track = make_track(2, title="Song Two", album="Album", track_total=2)
+    importer = make_importer(tmp_path)
+
+    report = importer.import_completed(
+        archive, occurrences=wanted(wanted_track), ceiling=Quality.CD
+    )
+
+    item = report.tracks[0]
+    assert item.status is ImportStatus.IMPORTED
+    assert item.path.name == "02 - Song Two.flac"
+    assert item.quality is Quality.CD
+    assert archive in report.used_files
+    assert FLAC(str(item.path))["title"] == ["Song Two"]
+
+
 def test_pack_files_for_tracks_selects_only_the_wanted_audio():
     files = ["01 - One.flac", "02 - Two.flac", "cover.jpg", "release.nfo"]
 
