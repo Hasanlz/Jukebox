@@ -13,7 +13,7 @@ import logging
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 
@@ -338,6 +338,25 @@ class SpotifyWeb:
         payload = first_payload or self._api_get(first_url, params=params)
         items: list[Any] = []
         current = first_url
+        if params:
+            parts = urlsplit(first_url)
+            merged = dict(parse_qsl(parts.query, keep_blank_values=True))
+            merged.update(
+                {
+                    str(key): str(value)
+                    for key, value in params.items()
+                    if value is not None
+                }
+            )
+            current = urlunsplit(
+                (
+                    parts.scheme,
+                    parts.netloc,
+                    parts.path,
+                    urlencode(merged),
+                    parts.fragment,
+                )
+            )
         total = payload.get("total")
         for _ in range(_MAX_PAGES):
             batch = payload.get("items")

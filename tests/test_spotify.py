@@ -745,3 +745,45 @@ def test_mapping_native_id_rejects_non_track_uri_types():
     assert native_id({"uri": "spotify:episode:ep1"}) == ""
     assert native_id({"uri": "spotify:show:s1"}) == ""
     assert native_id({"uri": "spotify:local:Artist:Album:Title:123"}) == ""
+
+
+def test_web_artist_albums_next_page_fallback_preserves_query_parameters():
+    album_requests = []
+
+    def handler(request):
+        if request.url.host == "accounts.spotify.com":
+            return token_response()
+        if request.url.path == "/v1/artists/ar/albums":
+            params = parse_qs(request.url.query.decode())
+            album_requests.append(params)
+            offset = int(params.get("offset", ["0"])[0])
+            return httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": f"a{offset + 1}",
+                            "name": f"A{offset + 1}",
+                            "release_date": f"{2020 + offset}-01-01",
+                            "artists": [{"name": "Ar"}],
+                            "total_tracks": 1,
+                        }
+                    ],
+                    "total": 2,
+                    "next": None,
+                },
+            )
+        return httpx.Response(404)
+
+    adapter = web_adapter(web_client(handler))
+
+    albums = adapter.artist_albums("ar")
+
+    assert [album.id for album in albums] == ["a1", "a2"]
+    assert len(album_requests) == 2
+    assert all(
+        params.get("include_groups") == ["album,single,ep,compilation"]
+        for params in album_requests
+    )
+    assert album_requests[1]["offset"] == ["1"]
+    assert album_requests[1]["limit"] == ["50"]

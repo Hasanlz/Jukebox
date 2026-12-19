@@ -15,6 +15,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -153,6 +154,22 @@ def page_url(
     if next_url:
         return str(next_url)
     if total is not None and item_count < total:
-        stripped = url.split("?", 1)[0]
-        return f"{stripped}?limit={page_size}&offset={item_count}"
+        parts = urlsplit(url)
+        query = [
+            (key, value)
+            for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if key not in ("limit", "offset")
+        ]
+        query.extend(
+            [("limit", str(page_size)), ("offset", str(item_count))]
+        )
+        return urlunsplit(
+            (
+                parts.scheme,
+                parts.netloc,
+                parts.path,
+                urlencode(query),
+                parts.fragment,
+            )
+        )
     return None
