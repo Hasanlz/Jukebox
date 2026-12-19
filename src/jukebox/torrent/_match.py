@@ -506,9 +506,37 @@ def _match_score(release: Release, acquisition: Album | Track | Any) -> float:
     # scored as a pack and the best one wins.
     for album in _album_names(acquisition):
         track_score = max(
-            track_score, score_album(release, replace(acquisition, album=album))
+            track_score,
+            score_album(release, _with_album(acquisition, album)),
         )
     return track_score
+
+
+class _AlbumOverride:
+    """A lightweight view of a duck-typed acquisition with another album.
+
+    ``dataclasses.replace`` only works on dataclass instances, but the
+    matcher documents duck-typed acquisitions (SimpleNamespace, custom
+    objects).  This forwards every other attribute to the original.
+    """
+
+    def __init__(self, source: Any, album: str) -> None:
+        self._source = source
+        self._album = album
+
+    @property
+    def album(self) -> str:
+        return self._album
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._source, name)
+
+
+def _with_album(acquisition: Any, album: str) -> Any:
+    try:
+        return replace(acquisition, album=album)
+    except TypeError:
+        return _AlbumOverride(acquisition, album)
 
 
 # ---------------------------------------------------------------------------

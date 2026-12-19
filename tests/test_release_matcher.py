@@ -1165,3 +1165,40 @@ def test_unknown_format_release_reaches_selection_for_post_download_probe():
     selection = choose([release], wanted, Quality.HIRES_192)
 
     assert selection.best is release
+
+
+# ---------------------------------------------------------------------------
+# Issue #92: duck-typed track acquisitions work with album-pack fallback
+# ---------------------------------------------------------------------------
+
+
+def test_choose_album_pack_fallback_with_duck_typed_track_acquisition():
+    wanted = SimpleNamespace(
+        title="Song",
+        artist=ARTIST,
+        album=ALBUM,
+        duration_seconds=180,
+        alternate_albums=(),
+    )
+    pack = make_release(
+        f"{ARTIST} - {ALBUM} ({YEAR}) [FLAC 16/44.1] 10 tracks"
+    )
+
+    selection = choose([pack], wanted, Quality.CD)
+
+    assert selection.best is pack
+
+
+def test_choose_does_not_require_a_dataclass_acquisition():
+    wanted = SimpleNamespace(
+        title="Song",
+        artist=ARTIST,
+        album=ALBUM,
+        duration_seconds=180,
+        alternate_albums=(),
+    )
+    release = Release(title=f"{ARTIST} - {ALBUM} [FLAC 16/44.1]", quality=Quality.CD)
+
+    selection = choose([release], wanted, Quality.CD)
+
+    assert selection.selected == () or selection.selected[0].release is release
